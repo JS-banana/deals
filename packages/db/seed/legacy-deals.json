@@ -864,5 +864,30 @@
     "verified": true,
     "checked": "2026-11-19",
     "endsAt": "2026-12-05T23:59:00-08:00"
+  },
+  {
+    "slug": "taskade",
+    "name": "Taskade",
+    "category": "AI 工具",
+    "summary": "用一句提示生成可运行的应用，并在同一工作区运行智能体与自动化。",
+    "plan": "年付方案 · 首笔账单",
+    "offer": "首笔账单 7 折",
+    "original": null,
+    "discount": "省 30%",
+    "discountPercent": 30,
+    "terms": "优惠码 CYBER 为首笔年付账单减免 30%。仅限新订阅用户。年付方案适用；Max 月付也满足 $70 最低消费。月付 Starter、Pro、Business 不适用。Enterprise 与一次性授权不适用。结账时输入 CYBER。",
+    "renewal": "续费按常规年付标价，不沿用本次首单折扣。",
+    "eligibility": "仅限新订阅用户。",
+    "code": "CYBER",
+    "start": null,
+    "end": "2026-12-31",
+    "oneTime": false,
+    "existing": false,
+    "merchant": "https://www.taskade.com/pricing",
+    "source": "https://www.taskade.com/pricing",
+    "verified": true,
+    "checked": "2026-12-03",
+    "endsAt": "2027-01-01T08:00:00Z",
+    "cardNote": "年付首单减 30%。Pro 年付标价 $120/年。"
   }
 ]
