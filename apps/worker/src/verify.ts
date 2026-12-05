@@ -121,12 +121,20 @@ export function stripUnverified(deal: Deal, sources: string): { deal: Deal; note
 
 type EventWindow = Pick<DealEvent, 'slug' | 'kind' | 'featured' | 'startsOn' | 'endsOn'>;
 
-/** Featured, not-yet-ended seasonal event overlapping the deal's dates; otherwise evergreen. */
+/**
+ * Featured, not-yet-ended seasonal event overlapping the deal's dates; otherwise evergreen.
+ * Undated offers only join a seasonal event when they come from a curated seasonal source.
+ */
 export function pickEvent(
   events: readonly EventWindow[],
   deal: Pick<Deal, 'startsOn' | 'endsOn'>,
   now: Date,
+  options?: { curated?: boolean },
 ): string {
+  const evergreen = events.find((e) => e.kind === 'evergreen')?.slug ?? 'evergreen';
+  if (deal.startsOn === null && deal.endsOn === null && !options?.curated) {
+    return evergreen;
+  }
   const seasonal = events
     .filter((e) => e.kind === 'seasonal' && e.featured && eventPhase(e, now) !== 'ended')
     .sort((a, b) => (a.startsOn ?? '').localeCompare(b.startsOn ?? ''));
@@ -135,7 +143,7 @@ export function pickEvent(
       (deal.endsOn ?? '9999-12-31') >= (e.startsOn ?? '0000-01-01') &&
       (deal.startsOn ?? '0000-01-01') <= (e.endsOn ?? '9999-12-31'),
   );
-  return hit?.slug ?? events.find((e) => e.kind === 'evergreen')?.slug ?? 'evergreen';
+  return hit?.slug ?? evergreen;
 }
 
 const addDays = (day: string, days: number) =>

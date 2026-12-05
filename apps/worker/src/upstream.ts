@@ -330,7 +330,9 @@ export async function loadCatalog(ctx: Ctx): Promise<Catalog> {
       .from(dealsTable),
     listEvents(ctx.db),
   ]);
-  const targetSlug = pickEvent(events, { startsOn: null, endsOn: null }, new Date());
+  const targetSlug = pickEvent(events, { startsOn: null, endsOn: null }, new Date(), {
+    curated: true,
+  });
   const targetId = events.find((e) => e.slug === targetSlug)?.id;
   return {
     events,
