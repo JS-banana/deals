@@ -1,4 +1,4 @@
-import { dealState, parseFilters, pick } from '@deals/core';
+import { currentEvent, dealState, eventPhase, parseFilters, pick } from '@deals/core';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getTranslations } from 'next-intl/server';
@@ -6,7 +6,6 @@ import { Discovery, parsePage } from '@/components/deals/discovery';
 import { EventHero } from '@/components/events/event-parts';
 import { Breadcrumbs } from '@/components/site/breadcrumbs';
 import { getEvents, getLang, getNow, getPublishedDeals } from '@/lib/data';
-import { eventPhase } from '@/lib/deal-view';
 import { isWinterAtmosphere, resolveSeasonTheme } from '@/lib/season-theme';
 import { alternatesFor, keywordList } from '@/lib/seo';
 
@@ -51,19 +50,13 @@ export default async function EventPage(props: PageProps<'/[locale]/events/[slug
   const now = getNow();
   const deals = allDeals.filter((d) => d.event.slug === slug);
   const active = deals.filter((d) => dealState(d, now) !== 'ended').length;
-  const currentFeatured = events.find(
-    (e) =>
-      e.slug !== event.slug &&
-      e.kind === 'seasonal' &&
-      e.featured &&
-      eventPhase(e, now) !== 'ended',
-  );
+  const current = currentEvent(events, now);
   const endedCta =
     eventPhase(event, now) === 'ended'
-      ? currentFeatured
+      ? current?.kind === 'seasonal'
         ? {
-            href: `/events/${currentFeatured.slug}`,
-            label: t('browseCurrent', { event: pick(currentFeatured.name, locale) }),
+            href: `/events/${current.slug}`,
+            label: t('browseCurrent', { event: pick(current.name, locale) }),
           }
         : { href: '/', label: t('browseAllActive') }
       : null;

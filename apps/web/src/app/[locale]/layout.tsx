@@ -1,3 +1,4 @@
+import { currentEvent } from '@deals/core';
 import type { Metadata } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
 import { connection } from 'next/server';
@@ -11,7 +12,6 @@ import { SiteHeader } from '@/components/site/site-header';
 import { WinterCanvas } from '@/components/site/winter-canvas';
 import { routing } from '@/i18n/routing';
 import { getEvents, getNow, siteUrl } from '@/lib/data';
-import { eventPhase } from '@/lib/deal-view';
 import { isWinterAtmosphere, resolveSeasonTheme } from '@/lib/season-theme';
 import { keywordList } from '@/lib/seo';
 import '../globals.css';
@@ -51,11 +51,14 @@ export default async function LocaleLayout({
 }) {
   const locale = await getLocale();
   await connection();
-  const events = await getEvents();
   const now = getNow();
-  // The site-wide season follows the featured event that has not ended, falling back to the calendar.
-  const featured = events.find((e) => e.featured && eventPhase(e, now) !== 'ended') ?? null;
-  const winter = isWinterAtmosphere(resolveSeasonTheme(now, featured));
+  let events: Awaited<ReturnType<typeof getEvents>> = [];
+  try {
+    events = await getEvents();
+  } catch (error) {
+    console.error('Failed to load events for the site theme', error);
+  }
+  const winter = isWinterAtmosphere(resolveSeasonTheme(now, currentEvent(events, now)));
   const measurementId = process.env.GA_MEASUREMENT_ID?.trim();
   return (
     <html

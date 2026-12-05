@@ -209,7 +209,7 @@ export function FilterBar({
       className={cn(
         'flex items-center gap-2',
         hideSearch
-          ? '-mx-4 w-[calc(100%+2rem)] overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:w-auto sm:flex-wrap sm:overflow-visible sm:px-0 lg:ml-auto [&::-webkit-scrollbar]:hidden'
+          ? '-mx-4 -my-1 w-[calc(100%+2rem)] overflow-x-auto px-4 py-1 [scrollbar-width:none] sm:mx-0 sm:my-0 sm:w-auto sm:flex-wrap sm:overflow-visible sm:p-0 lg:ml-auto [&::-webkit-scrollbar]:hidden'
           : 'flex-wrap md:ml-auto',
       )}
     >

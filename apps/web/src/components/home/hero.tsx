@@ -36,7 +36,9 @@ export function Hero({
   const subtitle = event ? pick(event.tagline, locale) : t('genericText');
   const hasUpcomingKeyDate = event?.keyDates.some((key) => !isPastEventDay(key.date, now)) ?? false;
   const fallbackEnd =
-    !hasUpcomingKeyDate && phase !== 'ended' && event?.endsOn ? event.endsOn : null;
+    !hasUpcomingKeyDate && phase !== 'ended' && event?.endsOn && !isPastEventDay(event.endsOn, now)
+      ? event.endsOn
+      : null;
 
   return (
     <section
@@ -70,7 +72,6 @@ export function Hero({
         {event && (phase || hasUpcomingKeyDate || fallbackEnd) && (
           <Link
             href={`/events/${event.slug}`}
-            aria-label={t('viewEvent', { event: title })}
             className={cn(
               'group/pill inline-flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 rounded-2xl border px-4 py-2 text-xs backdrop-blur-md transition-[border-color,background-color,box-shadow] focus-visible:ring-3 sm:rounded-full sm:px-4 sm:py-1.5 sm:text-sm',
               winter
@@ -78,6 +79,7 @@ export function Hero({
                 : 'border-border/80 bg-card/85 shadow-2xs hover:border-foreground/25 hover:shadow-xs focus-visible:ring-ring/50',
             )}
           >
+            <span className="sr-only">{t('viewEvent', { event: title })}</span>
             {winter && (
               <Sparkles
                 className="size-3.5 shrink-0 text-live-foreground dark:text-brand"

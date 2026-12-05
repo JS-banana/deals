@@ -180,7 +180,7 @@ export function EventHero({
   winter = false,
   endedCta = null,
 }: {
-  event: EventLike & Pick<DealEvent, 'name' | 'tagline'>;
+  event: EventLike & Pick<DealEvent, 'slug' | 'name' | 'tagline'>;
   count: number;
   now: Date;
   winter?: boolean;
@@ -219,6 +219,12 @@ export function EventHero({
         {phase === 'ended' && endedCta && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hero-foreground/15 pt-4 text-sm">
             <p className="text-hero-foreground/80">{t('endedNotice')}</p>
+            <Link
+              href={`/events/${event.slug}?status=ended`}
+              className="rounded-sm font-medium underline underline-offset-4 hover:text-hero-foreground/80 focus-visible:ring-3 focus-visible:ring-brand/50"
+            >
+              {t('viewPastPrices')}
+            </Link>
             <Link
               href={endedCta.href}
               className="group/cta inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-semibold text-brand-foreground transition-opacity hover:opacity-90 focus-visible:ring-3 focus-visible:ring-brand/50"

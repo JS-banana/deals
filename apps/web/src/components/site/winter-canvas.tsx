@@ -1,5 +1,6 @@
 'use client';
 
+import { usePathname } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 import { cn } from '@/lib/utils';
 
@@ -9,6 +10,7 @@ type Density = 'page' | 'card';
 const PAGE_FADE_START = 480;
 const PAGE_FADE_END = 1100;
 const PAGE_FADE_FLOOR = 0.4;
+const MAX_CANVAS_PIXELS = 4_500_000;
 
 /**
  * Page snow lands on the element marked `data-snow-ground` (the home catalog sheet) and piles up
@@ -238,6 +240,8 @@ export function WinterCanvas({
   interactive?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const redrawRef = useRef<(() => void) | null>(null);
+  const pathname = usePathname();
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -253,18 +257,19 @@ export function WinterCanvas({
     let rafId = 0;
     let lastTime = 0;
     let visible = true;
+    let disposed = false;
     let targetWind = 0;
     let wind = 0;
     const readDark = () => tone === 'dark' || document.documentElement.classList.contains('dark');
     let isDark = readDark();
 
     // The pile survives client-side navigation because this canvas lives in the locale layout.
-    let groundEl: HTMLElement | null = null;
+    let groundEl: HTMLElement | null | undefined;
     let groundInset = 0;
     let pile: Float32Array = new Float32Array(0);
     const findGround = (): Ground | null => {
       if (!page) return null;
-      if (!groundEl?.isConnected) {
+      if (groundEl === undefined || (groundEl && !groundEl.isConnected)) {
         groundEl = document.querySelector<HTMLElement>('[data-snow-ground]');
         groundInset = groundEl
           ? Number.parseFloat(getComputedStyle(groundEl).borderTopLeftRadius) || 0
@@ -287,14 +292,28 @@ export function WinterCanvas({
       if (ground) drawPile(ctx, pile, ground, height, isDark);
     };
 
+    if (page) {
+      redrawRef.current = () => {
+        groundEl = undefined;
+        draw();
+      };
+    }
+
     const resize = () => {
+      if (disposed) return;
       const rect = canvas.getBoundingClientRect();
       const nextWidth = Math.max(1, Math.round(rect.width));
       const nextHeight = Math.max(1, Math.round(rect.height));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(nextWidth * dpr);
-      canvas.height = Math.round(nextHeight * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const scale = Math.min(
+        window.devicePixelRatio || 1,
+        2,
+        Math.sqrt(MAX_CANVAS_PIXELS / (nextWidth * nextHeight)),
+      );
+      const pixelWidth = Math.max(1, Math.floor(nextWidth * scale));
+      const pixelHeight = Math.max(1, Math.floor(nextHeight * scale));
+      if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+      if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+      ctx.setTransform(pixelWidth / nextWidth, 0, 0, pixelHeight / nextHeight, 0, 0);
       // Height-only changes (mobile toolbars) keep the current flakes so the snow does not jump.
       if (nextWidth !== width || flakes.length === 0) {
         flakes = createFlakes(nextWidth, nextHeight, density);
@@ -304,7 +323,7 @@ export function WinterCanvas({
       draw();
     };
 
-    const shouldAnimate = () => !reducedMotion.matches && visible && !document.hidden;
+    const shouldAnimate = () => !disposed && !reducedMotion.matches && visible && !document.hidden;
 
     const tick = (now: number) => {
       if (!shouldAnimate()) {
@@ -412,6 +431,8 @@ export function WinterCanvas({
     parent?.addEventListener('pointerleave', onPointerLeave, { passive: true });
 
     return () => {
+      disposed = true;
+      redrawRef.current = null;
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       io.disconnect();
@@ -423,6 +444,11 @@ export function WinterCanvas({
       parent?.removeEventListener('pointerleave', onPointerLeave);
     };
   }, [density, interactive, tone]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A new route replaces the ground beneath the persistent canvas.
+  useEffect(() => {
+    redrawRef.current?.();
+  }, [pathname]);
 
   return (
     <div
