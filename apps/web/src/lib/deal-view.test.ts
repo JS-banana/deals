@@ -2,7 +2,7 @@ import { createFormatter, createTranslator } from 'next-intl';
 import { describe, expect, it } from 'vitest';
 import en from '../../messages/en.json';
 import zh from '../../messages/zh.json';
-import { deadline, relativeDay, type T } from './deal-view';
+import { deadline, isPastEventDay, relativeDay, type T } from './deal-view';
 
 const deal = {
   startsOn: '2026-11-20',
@@ -49,5 +49,7 @@ describe('relativeDay', () => {
     const t = createTranslator({ locale: 'en', messages: en, namespace: 'dates' }) as unknown as T;
     expect(relativeDay('2026-11-27', new Date('2026-11-27T20:00:00Z'), t)).toBe('Today');
     expect(relativeDay('2026-11-27', new Date('2026-11-28T08:00:00Z'), t)).toBe('Passed');
+    expect(isPastEventDay('2026-11-27', new Date('2026-11-27T20:00:00Z'))).toBe(false);
+    expect(isPastEventDay('2026-11-27', new Date('2026-11-28T08:00:00Z'))).toBe(true);
   });
 });

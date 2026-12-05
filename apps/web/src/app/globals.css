@@ -210,3 +210,89 @@
     }
   }
 }
+
+/*
+ * Winter season (`<html data-season="winter">`): one sky behind header, hero and catalog. It is
+ * richest behind the header and hero, then settles into a faint icy page tint; cards stay solid.
+ */
+[data-season="winter"]:not(.dark) {
+  --background: oklch(0.974 0.009 218);
+}
+
+[data-season="winter"] body {
+  background-image:
+    radial-gradient(60% 34rem at 50% -8rem, oklch(0.98 0.055 92 / 45%), transparent 70%),
+    radial-gradient(44% 30rem at 86% 2rem, oklch(0.93 0.13 124 / 22%), transparent 70%),
+    radial-gradient(42% 30rem at 12% 4rem, oklch(0.84 0.055 228 / 36%), transparent 72%),
+    linear-gradient(
+      180deg,
+      oklch(0.872 0.042 222) 0,
+      oklch(0.915 0.03 216) 22rem,
+      oklch(0.95 0.018 214) 34rem,
+      var(--background) 52rem
+    );
+  /* The root box is only one viewport tall (`h-full`), so the sky must not tile down the page. */
+  background-repeat: no-repeat;
+  background-color: var(--background);
+}
+
+[data-season="winter"].dark body {
+  background-image:
+    radial-gradient(62% 36rem at 50% -8rem, oklch(0.92 0.19 120 / 14%), transparent 70%),
+    radial-gradient(38% 30rem at 12% 4rem, oklch(0.82 0.12 78 / 10%), transparent 72%),
+    radial-gradient(40% 30rem at 88% 2rem, oklch(0.8 0.08 220 / 12%), transparent 72%),
+    linear-gradient(
+      180deg,
+      oklch(0.215 0.045 160) 0,
+      oklch(0.2 0.036 160) 22rem,
+      oklch(0.185 0.022 160) 34rem,
+      var(--background) 52rem
+    );
+}
+
+/*
+ * Winter home catalog (see `[locale]/page.tsx`): a lighter sheet rising out of the sky. Its flat top
+ * edge is the ground the page snow piles up on; the sky still shows faintly through it. No backdrop
+ * blur over the animated snow.
+ */
+.catalog-sheet {
+  position: relative;
+  isolation: isolate;
+  margin-inline: clamp(0px, 1.2vw, 1.25rem);
+  border-top: 1px solid oklch(1 0 0 / 85%);
+  border-radius: 1.75rem 1.75rem 0 0;
+  /* sRGB: mixing with transparent in oklch drops the hue and tints the sheet pink. */
+  background-color: color-mix(in srgb, var(--background) 68%, transparent);
+}
+
+.dark .catalog-sheet {
+  border-top-color: oklch(1 0 0 / 9%);
+  background-color: color-mix(in srgb, var(--background) 76%, transparent);
+}
+
+.holiday-twinkle {
+  animation: holiday-twinkle 1.8s ease-in-out infinite alternate;
+}
+
+@keyframes holiday-twinkle {
+  from {
+    opacity: 0.3;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.winter-hero-dark {
+  background-color: oklch(0.18 0.036 160);
+  background-image:
+    radial-gradient(62% 72% at 50% -10%, oklch(0.92 0.19 120 / 16%), transparent 70%),
+    radial-gradient(38% 54% at 14% 22%, oklch(0.82 0.12 78 / 12%), transparent 72%),
+    radial-gradient(40% 56% at 86% 18%, oklch(0.8 0.08 220 / 13%), transparent 72%),
+    linear-gradient(
+      180deg,
+      oklch(0.155 0.032 162) 0%,
+      oklch(0.205 0.042 158) 58%,
+      oklch(0.235 0.038 155) 100%
+    );
+}

@@ -12,7 +12,7 @@ import {
   STATUS_FILTERS,
   type StatusFilter,
 } from '@deals/core';
-import { ArrowDownUp, Check, Loader2, Search, X } from 'lucide-react';
+import { ArrowDownUp, Check, ListFilter, Loader2, Search, X } from 'lucide-react';
 import { useLinkStatus } from 'next/link';
 import { useLocale, useTranslations } from 'next-intl';
 import {
@@ -79,11 +79,13 @@ function Chip({
         className={
           type === 'radio'
             ? compact
-              ? 'inline-flex h-9 items-center rounded-full px-3 text-sm whitespace-nowrap text-muted-foreground transition-colors select-none hover:bg-muted hover:text-foreground peer-checked:bg-primary peer-checked:font-medium peer-checked:text-primary-foreground peer-checked:shadow-xs peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50'
+              ? 'inline-flex h-8 items-center rounded-full px-3.5 text-sm whitespace-nowrap text-muted-foreground transition-[color,background-color,box-shadow] select-none hover:bg-muted/80 hover:text-foreground peer-checked:bg-primary peer-checked:font-medium peer-checked:text-primary-foreground peer-checked:shadow-xs peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50'
               : 'relative inline-flex h-10 items-center px-0.5 text-sm whitespace-nowrap text-muted-foreground transition-colors select-none hover:text-foreground peer-checked:font-semibold peer-checked:text-foreground peer-focus-visible:rounded-sm peer-focus-visible:ring-2 peer-focus-visible:ring-ring/50 after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent after:transition-colors peer-checked:after:bg-primary'
             : cn(
-                'inline-flex items-center gap-1.5 bg-muted/75 text-sm whitespace-nowrap text-muted-foreground transition-colors select-none hover:bg-muted hover:text-foreground peer-checked:bg-primary peer-checked:font-medium peer-checked:text-primary-foreground peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50',
-                compact ? 'h-9 rounded-lg px-3' : 'h-10 rounded-xl px-3.5',
+                // Same surface as the selects next to it; "on" uses the soft brand tint so it never
+                // competes with the solid active category.
+                'inline-flex items-center gap-1.5 border border-border/80 bg-card text-sm whitespace-nowrap text-muted-foreground shadow-2xs transition-[color,background-color,border-color] select-none hover:border-foreground/20 hover:text-foreground peer-checked:border-ring/45 peer-checked:bg-secondary peer-checked:font-medium peer-checked:text-secondary-foreground peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50',
+                compact ? 'h-9 rounded-full px-3.5' : 'h-10 rounded-xl px-3.5',
               )
         }
       >
@@ -195,13 +197,21 @@ export function FilterBar({
     </>
   );
 
-  const compactSelectClass = hideSearch
-    ? 'h-9 rounded-lg border-border/80 bg-card px-3 text-sm shadow-2xs data-[size=default]:h-9 dark:bg-card dark:hover:bg-muted'
-    : 'h-10 rounded-xl border-border/80 bg-card px-3.5 text-sm shadow-2xs data-[size=default]:h-10 dark:bg-card dark:hover:bg-muted';
+  const compactSelectClass = cn(
+    'border-border/80 bg-card text-sm shadow-2xs hover:border-foreground/20 dark:bg-card dark:hover:bg-card',
+    hideSearch
+      ? 'h-9 rounded-full pr-2.5 pl-3.5 data-[size=default]:h-9'
+      : 'h-10 rounded-xl px-3.5 data-[size=default]:h-10',
+  );
 
   const filterSelectsAndToggles = (
     <div
-      className={cn('flex flex-wrap items-center gap-2', hideSearch ? 'lg:ml-auto' : 'md:ml-auto')}
+      className={cn(
+        'flex items-center gap-2',
+        hideSearch
+          ? '-mx-4 -my-1 w-[calc(100%+2rem)] overflow-x-auto px-4 py-1 [scrollbar-width:none] sm:mx-0 sm:my-0 sm:w-auto sm:flex-wrap sm:overflow-visible sm:p-0 lg:ml-auto [&::-webkit-scrollbar]:hidden'
+          : 'flex-wrap md:ml-auto',
+      )}
     >
       <Chip
         type="checkbox"
@@ -223,10 +233,7 @@ export function FilterBar({
       >
         {t('existing')}
       </Chip>
-      <span
-        aria-hidden="true"
-        className={cn('mx-0.5 hidden w-px bg-border sm:block', hideSearch ? 'h-4' : 'h-5')}
-      />
+      <span aria-hidden="true" className="mx-0.5 hidden h-5 w-px shrink-0 bg-border sm:block" />
       <Select
         items={Object.fromEntries(STATUS_FILTERS.map((s) => [s, t(`status.${s}`)]))}
         value={view.status}
@@ -235,6 +242,7 @@ export function FilterBar({
         }}
       >
         <SelectTrigger aria-label={t('statusLabel')} className={compactSelectClass}>
+          <ListFilter className="size-3.5 text-muted-foreground" aria-hidden="true" />
           <SelectValue>{t(`status.${view.status}`)}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -270,15 +278,15 @@ export function FilterBar({
   const categoryList = (
     <fieldset
       className={cn(
-        '-mx-4 min-w-0 px-4 sm:mx-0 sm:px-0',
-        hideSearch ? 'w-full lg:w-auto lg:flex-1' : 'flex-1',
+        'min-w-0',
+        hideSearch ? 'w-full lg:w-auto lg:flex-1' : '-mx-4 flex-1 px-4 sm:mx-0 sm:px-0',
       )}
     >
       <legend className="sr-only">{t('categoryLabel')}</legend>
       <div
         className={
           hideSearch
-            ? 'flex gap-1 overflow-x-auto pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:pb-0 [&::-webkit-scrollbar]:hidden'
+            ? 'flex w-fit max-w-full gap-0.5 overflow-x-auto rounded-full border border-border/70 bg-card/80 p-1 shadow-2xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
             : '-mb-px flex gap-5 overflow-x-auto [scrollbar-width:none] sm:flex-wrap sm:gap-6 sm:overflow-visible [&::-webkit-scrollbar]:hidden'
         }
       >

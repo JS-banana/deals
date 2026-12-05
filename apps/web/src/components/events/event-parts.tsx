@@ -1,8 +1,16 @@
 import { type DealEvent, pick } from '@deals/core';
 import { ArrowRight, CalendarDays } from 'lucide-react';
 import { useFormatter, useLocale, useTranslations } from 'next-intl';
+import { WinterCanvas } from '@/components/site/winter-canvas';
 import { Link } from '@/i18n/navigation';
-import { dayLabel, eventPhase, eventRange, relativeDay, toLocale } from '@/lib/deal-view';
+import {
+  dayLabel,
+  eventPhase,
+  eventRange,
+  isPastEventDay,
+  relativeDay,
+  toLocale,
+} from '@/lib/deal-view';
 import { cn } from '@/lib/utils';
 
 type EventLike = Pick<DealEvent, 'kind' | 'startsOn' | 'endsOn' | 'keyDates'>;
@@ -18,29 +26,34 @@ export function EventDates({
   now,
   variant = 'card',
   showRange = true,
+  hidePassed = false,
 }: {
   event: EventLike;
   now: Date;
   variant?: keyof typeof PILL | 'inline';
   showRange?: boolean;
+  hidePassed?: boolean;
 }) {
   const t = useTranslations('dates');
   const fmt = useFormatter();
   const locale = toLocale(useLocale());
   const range = eventRange(event, now, fmt);
   const phase = eventPhase(event, now);
-  if (!(range && showRange) && event.keyDates.length === 0) return null;
+  const dates = hidePassed
+    ? event.keyDates.filter((key) => !isPastEventDay(key.date, now))
+    : event.keyDates;
+  if (!(range && showRange) && dates.length === 0) return null;
   if (variant === 'inline') {
     return (
-      <ul className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted-foreground sm:text-sm">
+      <ul className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-muted-foreground sm:text-sm dark:text-white/75">
         {range && showRange && <li>{range}</li>}
-        {event.keyDates.map((key) => (
+        {dates.map((key) => (
           <li key={key.date}>
             {pick(key.label, locale)} {dayLabel(key.date, now, fmt)}
             {phase !== 'ended' && (
               <>
                 {' '}
-                <span className="font-medium text-foreground">
+                <span className="font-medium text-foreground dark:text-white">
                   · {relativeDay(key.date, now, t)}
                 </span>
               </>
@@ -63,7 +76,7 @@ export function EventDates({
           <span className="tabular-nums">{range}</span>
         </li>
       )}
-      {event.keyDates.map((key) => (
+      {dates.map((key) => (
         <li
           key={key.date}
           className={cn(
@@ -88,11 +101,13 @@ export function EventCard({
   count,
   now,
   highlight = false,
+  winter = false,
 }: {
   event: EventLike & Pick<DealEvent, 'slug' | 'name' | 'tagline'>;
   count: number;
   now: Date;
   highlight?: boolean;
+  winter?: boolean;
 }) {
   const t = useTranslations('events');
   const locale = toLocale(useLocale());
@@ -101,13 +116,16 @@ export function EventCard({
     <Link
       href={`/events/${event.slug}`}
       className={cn(
-        'group/event flex h-full flex-col gap-4 rounded-2xl border p-5 transition-[border-color,box-shadow] outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+        'group/event relative flex h-full flex-col gap-4 overflow-hidden rounded-2xl border p-5 transition-[border-color,box-shadow] outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
         highlight
-          ? 'border-transparent bg-hero text-hero-foreground hover:shadow-lg'
+          ? winter
+            ? 'winter-hero-dark border-white/10 text-hero-foreground hover:shadow-lg'
+            : 'border-transparent bg-hero text-hero-foreground hover:shadow-lg'
           : 'bg-card hover:border-foreground/20 hover:shadow-md',
       )}
     >
-      <span className="space-y-1.5">
+      {highlight && winter && <WinterCanvas density="card" tone="dark" />}
+      <span className="relative space-y-1.5">
         {event.kind === 'seasonal' && (
           <span
             className={cn(
@@ -130,8 +148,10 @@ export function EventCard({
           {pick(event.tagline, locale)}
         </span>
       </span>
-      <EventDates event={event} now={now} variant={highlight ? 'hero' : 'card'} />
-      <span className="mt-auto flex items-center justify-between pt-1 text-sm">
+      <div className="relative">
+        <EventDates event={event} now={now} variant={highlight ? 'hero' : 'card'} />
+      </div>
+      <span className="relative mt-auto flex items-center justify-between pt-1 text-sm">
         <span
           className={cn(
             'tabular-nums',
@@ -157,10 +177,14 @@ export function EventHero({
   event,
   count,
   now,
+  winter = false,
+  endedCta = null,
 }: {
-  event: EventLike & Pick<DealEvent, 'name' | 'tagline'>;
+  event: EventLike & Pick<DealEvent, 'slug' | 'name' | 'tagline'>;
   count: number;
   now: Date;
+  winter?: boolean;
+  endedCta?: { href: string; label: string } | null;
 }) {
   const t = useTranslations('events');
   const locale = toLocale(useLocale());
@@ -168,12 +192,16 @@ export function EventHero({
   return (
     <section
       aria-labelledby="event-title"
-      className="relative overflow-hidden rounded-3xl bg-hero text-hero-foreground"
+      className={cn(
+        'relative overflow-hidden rounded-3xl text-hero-foreground',
+        winter ? 'winter-hero-dark' : 'bg-hero',
+      )}
     >
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_90%_at_95%_0%,color-mix(in_oklch,var(--brand)_22%,transparent),transparent)]"
       />
+      {winter && <WinterCanvas density="card" tone="dark" interactive />}
       <div className="relative space-y-4 p-6 sm:p-8">
         {event.kind === 'seasonal' && (
           <p className="inline-flex items-center gap-2 rounded-full bg-brand px-3 py-1 text-xs font-semibold text-brand-foreground">
@@ -188,6 +216,27 @@ export function EventHero({
         </div>
         <EventDates event={event} now={now} variant="hero" />
         <p className="text-sm text-hero-foreground/75 tabular-nums">{t('dealCount', { count })}</p>
+        {phase === 'ended' && endedCta && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hero-foreground/15 pt-4 text-sm">
+            <p className="text-hero-foreground/80">{t('endedNotice')}</p>
+            <Link
+              href={`/events/${event.slug}?status=ended`}
+              className="rounded-sm font-medium underline underline-offset-4 hover:text-hero-foreground/80 focus-visible:ring-3 focus-visible:ring-brand/50"
+            >
+              {t('viewPastPrices')}
+            </Link>
+            <Link
+              href={endedCta.href}
+              className="group/cta inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-semibold text-brand-foreground transition-opacity hover:opacity-90 focus-visible:ring-3 focus-visible:ring-brand/50"
+            >
+              <span>{endedCta.label}</span>
+              <ArrowRight
+                className="size-3.5 transition-transform group-hover/cta:translate-x-0.5"
+                aria-hidden="true"
+              />
+            </Link>
+          </div>
+        )}
       </div>
     </section>
   );
