@@ -443,7 +443,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     { status: 403, error: 'http-403', text: '' },
     { status: 429, error: 'http-429', text: '' },
   ])('bypasses triage and publishes curated course evidence with $status $error', async (page) => {
-    const source = { ...github, id: `${prefix}-curated`, curated: true };
+    const source = { ...github, id: `${prefix}-curated`, curated: true, event: `${prefix}-season` };
     const title = `${prefix}-course`;
     const url = `https://${host}/course`;
     const quote = '50% off with code LEARN50';
@@ -485,8 +485,16 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
             page: async (requested) => ({ ...(await ctx.fetcher.page(requested)), ...page }),
           },
         };
-        const catalog = await loadCatalog(testCtx);
-        catalog.events = catalog.events.filter((event) => event.slug === prefix);
+        await tx.insert(events).values({
+          slug: source.event,
+          kind: 'seasonal',
+          name: { zh: '测试季节', en: 'Test season' },
+          tagline: { zh: '测试', en: 'Test' },
+          startsOn: '2020-11-01',
+          endsOn: '2020-11-30',
+        });
+        const catalog = await loadCatalog(testCtx, source.event);
+        expect(catalog.targetEvent).toBe(source.event);
         await syncSource(testCtx, source, catalog);
         expect(extraction).toHaveBeenCalledTimes(1);
         expect(testCtx.stats).toMatchObject({ autoApproved: 1, 'shadow:auto_approve': 1 });
@@ -506,7 +514,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           ],
         });
         expect(await listDeals(testCtx.db, { productSlug: title })).toMatchObject([
-          { verified: false },
+          { verified: false, event: { slug: source.event } },
         ]);
         if (page.error) {
           expect(

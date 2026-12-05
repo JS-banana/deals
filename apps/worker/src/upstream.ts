@@ -312,7 +312,7 @@ export function findKnown(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export async function loadCatalog(ctx: Ctx): Promise<Catalog> {
+export async function loadCatalog(ctx: Ctx, event?: string): Promise<Catalog> {
   const [productRows, dealRows, events] = await Promise.all([
     ctx.db.select().from(productsTable),
     ctx.db
@@ -330,7 +330,10 @@ export async function loadCatalog(ctx: Ctx): Promise<Catalog> {
       .from(dealsTable),
     listEvents(ctx.db),
   ]);
-  const targetSlug = pickEvent(events, { startsOn: null, endsOn: null }, new Date());
+  const targetSlug = pickEvent(events, { startsOn: null, endsOn: null }, new Date(), {
+    curated: true,
+    event,
+  });
   const targetId = events.find((e) => e.slug === targetSlug)?.id;
   return {
     events,

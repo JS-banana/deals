@@ -164,6 +164,7 @@ export async function extractCandidate(
     catalog: Catalog;
     trustedHosts?: string[];
     curated?: boolean;
+    event?: string;
     renewal?: DealView;
   },
 ): Promise<Outcome> {
@@ -286,7 +287,9 @@ export async function extractCandidate(
   const product: Product = catalogProduct
     ? productSchema.parse(catalogProduct)
     : extraction.built.product;
-  const event = renewal?.event.slug ?? pickEvent(catalog.events, deal, now);
+  const event =
+    renewal?.event.slug ??
+    pickEvent(catalog.events, deal, now, { curated: input.curated === true, event: input.event });
   const eventId = renewal?.event.id ?? catalog.events.find((e) => e.slug === event)?.id;
   const existingOffers = known?.offers?.filter((o) => o.eventId === eventId) ?? [];
   const label = extraction.deal?.merchantPlan || '';

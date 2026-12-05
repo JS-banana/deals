@@ -121,6 +121,13 @@ describe('IndexNow catalog changes', () => {
     expect(later).toHaveProperty('/p/tablepro');
   });
 
+  it('resubmits the home page when an unfeatured season starts', () => {
+    const season = { ...event, featured: false, startsOn: '2026-11-21' };
+    const upcoming = catalogPages([], [season], now);
+    const live = catalogPages([], [season], new Date('2026-11-21T08:00:00Z'));
+    expect(changedPaths(upcoming, live).sort()).toEqual(both(['/', '/events', '/events/bfcm']));
+  });
+
   it('hashes the same empty page content differently per locale', () => {
     const empty = catalogPages([], [], now);
     expect(empty['/events']).not.toBe(empty['/zh/events']);

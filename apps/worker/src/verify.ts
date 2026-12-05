@@ -1,4 +1,4 @@
-import { type Deal, type DealEvent, dealState, eventPhase } from '@deals/core';
+import { currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
 import type { Evidence, FieldChange } from '@deals/db';
 
 /** Lower-risk comparison form: Unicode-folded, markdown markers dropped, whitespace collapsed. */
@@ -121,21 +121,32 @@ export function stripUnverified(deal: Deal, sources: string): { deal: Deal; note
 
 type EventWindow = Pick<DealEvent, 'slug' | 'kind' | 'featured' | 'startsOn' | 'endsOn'>;
 
-/** Featured, not-yet-ended seasonal event overlapping the deal's dates; otherwise evergreen. */
+/**
+ * Use an existing source binding first, then the current season if it overlaps the deal's dates.
+ * Without a binding, undated offers only join a seasonal event if they come from a curated source.
+ */
 export function pickEvent(
   events: readonly EventWindow[],
   deal: Pick<Deal, 'startsOn' | 'endsOn'>,
   now: Date,
+  options?: { curated?: boolean; event?: string },
 ): string {
-  const seasonal = events
-    .filter((e) => e.kind === 'seasonal' && e.featured && eventPhase(e, now) !== 'ended')
-    .sort((a, b) => (a.startsOn ?? '').localeCompare(b.startsOn ?? ''));
-  const hit = seasonal.find(
-    (e) =>
-      (deal.endsOn ?? '9999-12-31') >= (e.startsOn ?? '0000-01-01') &&
-      (deal.startsOn ?? '0000-01-01') <= (e.endsOn ?? '9999-12-31'),
-  );
-  return hit?.slug ?? events.find((e) => e.kind === 'evergreen')?.slug ?? 'evergreen';
+  if (options?.event && events.some((event) => event.slug === options.event)) return options.event;
+
+  const evergreen = events.find((e) => e.kind === 'evergreen')?.slug ?? 'evergreen';
+  if (deal.startsOn === null && deal.endsOn === null && !options?.curated) {
+    return evergreen;
+  }
+
+  const seasonal = currentEvent(events, now);
+  if (
+    seasonal?.kind === 'seasonal' &&
+    (deal.endsOn ?? '9999-12-31') >= (seasonal.startsOn ?? '0000-01-01') &&
+    (deal.startsOn ?? '0000-01-01') <= (seasonal.endsOn ?? '9999-12-31')
+  ) {
+    return seasonal.slug;
+  }
+  return evergreen;
 }
 
 const addDays = (day: string, days: number) =>

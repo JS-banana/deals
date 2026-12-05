@@ -10,6 +10,7 @@ export interface SourceConfig {
   enabled: boolean;
   quota: number;
   curated?: boolean;
+  event?: string;
 }
 export interface Batch {
   cursor: string | null;

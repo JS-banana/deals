@@ -187,9 +187,17 @@ describe('pickEvent', () => {
     expect(pickEvent(events, { startsOn: '2026-11-18', endsOn: '2026-11-30' }, now)).toBe(
       'bfcm-2026',
     );
-    expect(pickEvent(events, { startsOn: null, endsOn: null }, now)).toBe('bfcm-2026');
+    expect(pickEvent(events, { startsOn: null, endsOn: null }, now, { curated: true })).toBe(
+      'bfcm-2026',
+    );
     expect(pickEvent(events, { startsOn: '2026-11-20', endsOn: '2026-12-31' }, now)).toBe(
       'bfcm-2026',
+    );
+  });
+  it('assigns undated offers from non-curated sources to evergreen', () => {
+    expect(pickEvent(events, { startsOn: null, endsOn: null }, now)).toBe('evergreen');
+    expect(pickEvent(events, { startsOn: null, endsOn: null }, now, { curated: false })).toBe(
+      'evergreen',
     );
   });
   it('falls back to evergreen when no event overlaps or the event has ended', () => {
@@ -202,8 +210,31 @@ describe('pickEvent', () => {
   });
   it('keeps assigning offers through the final Pacific calendar day', () => {
     const offer = { startsOn: null, endsOn: null };
-    expect(pickEvent(events, offer, new Date('2026-12-07T20:00:00Z'))).toBe('bfcm-2026');
-    expect(pickEvent(events, offer, new Date('2026-12-08T08:00:00Z'))).toBe('evergreen');
+    expect(pickEvent(events, offer, new Date('2026-12-07T20:00:00Z'), { curated: true })).toBe(
+      'bfcm-2026',
+    );
+    expect(pickEvent(events, offer, new Date('2026-12-08T08:00:00Z'), { curated: true })).toBe(
+      'evergreen',
+    );
+  });
+  it('assigns dated offers to the new live season when the featured one ends', () => {
+    const holiday = {
+      slug: 'holiday-2026',
+      kind: 'seasonal' as const,
+      featured: false,
+      startsOn: '2026-12-08',
+      endsOn: '2027-01-05',
+    };
+    const handoff = new Date('2026-12-08T08:00:00Z');
+    const offer = { startsOn: '2026-12-08', endsOn: '2026-12-25' };
+    const seasons = [...events, holiday];
+    expect(pickEvent(seasons, offer, handoff)).toBe('holiday-2026');
+    expect(pickEvent(seasons, offer, handoff, { event: 'missing' })).toBe('holiday-2026');
+    expect(pickEvent(seasons, offer, handoff, { event: 'bfcm-2026' })).toBe('bfcm-2026');
+  });
+  it('applies an existing source binding to an undated offer', () => {
+    const offer = { startsOn: null, endsOn: null };
+    expect(pickEvent(events, offer, now, { event: 'bfcm-2026' })).toBe('bfcm-2026');
   });
 });
 
