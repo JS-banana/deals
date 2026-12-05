@@ -1,5 +1,6 @@
 import {
   CATEGORIES,
+  currentEvent,
   type DealEvent,
   type DealView,
   dealState,
@@ -35,22 +36,20 @@ export function catalogPages(deals: DealView[], events: DealEvent[], now: Date):
 
   const offers = deals.map((deal) => ({ deal, state: dealState(deal, now) }));
   const active = offers.filter((offer) => offer.state !== 'ended');
-  const eventCards = events.map(({ featured, ...event }) => {
+  const eventCards = events.map(({ featured: _featured, ...event }) => {
     const scoped = offers.filter((offer) => offer.deal.event.slug === event.slug);
     const listed = scoped.filter((offer) => offer.state !== 'ended');
     const card = { event, phase: eventPhase(event, now), count: listed.length };
     addPage(`/events/${event.slug}`, [card, scoped.length, listed]);
-    return { card, featured };
+    return card;
   });
+  const current = currentEvent(events, now);
   addPage('/', [
-    eventCards.find(({ featured, card }) => featured && card.phase !== 'ended')?.card,
+    eventCards.find(({ event }) => event.slug === current?.slug),
     active,
     TOPICS.map(({ slug, title, text }) => ({ slug, title, text })),
   ]);
-  addPage(
-    '/events',
-    eventCards.map(({ card }) => card),
-  );
+  addPage('/events', eventCards);
   addPage('/about', []);
   for (const category of CATEGORIES) {
     addPage(`/category/${category.slug}`, [

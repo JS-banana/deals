@@ -36,6 +36,21 @@ export function eventPhase(
   return 'live';
 }
 
+/** Honor the configured feature, then fall back to the most recently started live season. */
+export function currentEvent<
+  E extends Pick<DealEvent, 'featured' | 'kind' | 'startsOn' | 'endsOn'>,
+>(events: readonly E[], now: Date): E | null {
+  const featured = events.find((event) => event.featured && eventPhase(event, now) !== 'ended');
+  if (featured) return featured;
+
+  let current: E | null = null;
+  for (const event of events) {
+    if (event.kind !== 'seasonal' || eventPhase(event, now) !== 'live') continue;
+    if (!current || (event.startsOn ?? '') > (current.startsOn ?? '')) current = event;
+  }
+  return current;
+}
+
 type Timing = Pick<
   Deal,
   'startsOn' | 'endsOn' | 'startsAt' | 'endsAt' | 'dateZone' | 'observedLiveOn' | 'observedEndedAt'

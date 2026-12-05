@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calendarDay, dealState, eventPhase, isEndingSoon } from './status.ts';
+import { calendarDay, currentEvent, dealState, eventPhase, isEndingSoon } from './status.ts';
 
 const base = {
   startsOn: null,
@@ -112,5 +112,64 @@ describe('eventPhase', () => {
     expect(eventPhase(e, at('2026-12-01T08:00:00Z'))).toBe('live');
     expect(eventPhase(e, at('2026-12-02T07:59:59Z'))).toBe('live');
     expect(eventPhase(e, at('2026-12-02T08:00:00Z'))).toBe('ended');
+  });
+});
+
+describe('currentEvent', () => {
+  const bfcm = {
+    slug: 'bfcm-2026',
+    kind: 'seasonal' as const,
+    startsOn: '2026-11-20',
+    endsOn: '2026-12-07',
+    featured: true,
+  };
+  const holiday = {
+    ...bfcm,
+    slug: 'holiday-2026',
+    startsOn: '2026-12-08',
+    endsOn: '2027-01-05',
+    featured: false,
+  };
+  const evergreen = {
+    slug: 'evergreen',
+    kind: 'evergreen' as const,
+    startsOn: null,
+    endsOn: null,
+    featured: false,
+  };
+  const before = at('2026-12-08T07:59:59Z');
+  const handoff = at('2026-12-08T08:00:00Z');
+
+  it('prefers the featured event over a more recently started season', () => {
+    const other = { ...holiday, startsOn: '2026-12-01' };
+    expect(currentEvent([other, bfcm], before)).toBe(bfcm);
+  });
+
+  it('switches from an ended feature to a live season at Pacific midnight', () => {
+    expect(currentEvent([bfcm, holiday], before)).toBe(bfcm);
+    expect(currentEvent([bfcm, holiday], handoff)).toBe(holiday);
+  });
+
+  it('selects the latest start among live seasons', () => {
+    const earlier = { ...holiday, slug: 'earlier', startsOn: '2026-12-01' };
+    const undated = { ...holiday, slug: 'undated', startsOn: null };
+    expect(currentEvent([earlier, holiday, undated], handoff)).toBe(holiday);
+    expect(currentEvent([undated, holiday, earlier], handoff)).toBe(holiday);
+  });
+
+  it('returns null when there is no active feature or live season', () => {
+    const upcoming = { ...holiday, startsOn: '2026-12-09' };
+    expect(currentEvent([bfcm, evergreen, upcoming], handoff)).toBeNull();
+    expect(currentEvent([], handoff)).toBeNull();
+  });
+
+  it('honors a featured evergreen event', () => {
+    const featured = { ...evergreen, featured: true };
+    expect(currentEvent([holiday, featured], handoff)).toBe(featured);
+  });
+
+  it('honors a featured season that has not yet started', () => {
+    const featured = { ...holiday, featured: true };
+    expect(currentEvent([{ ...bfcm, featured: false }, featured], before)).toBe(featured);
   });
 });

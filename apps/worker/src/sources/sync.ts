@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { eventSchema } from '@deals/core';
 import {
   and,
   eq,
@@ -43,6 +44,7 @@ const sourceConfig = z.object({
   enabled: z.boolean(),
   quota: z.number().int().positive().max(1000),
   curated: z.boolean().optional(),
+  event: eventSchema.shape.slug.optional(),
 });
 const legacyCursor = z.object({
   sha: z
@@ -116,6 +118,7 @@ async function examine(
     catalog,
     trustedHosts,
     curated: source.curated === true,
+    event: source.event,
   });
   if (result.status === 'retry') throw new Error(result.reason);
   return result.status === 'proposal' ? (result.filed ? 'proposals' : 'duplicates') : result.reason;
@@ -260,7 +263,7 @@ export function syncSources(tier: 'fast' | 'slow' | 'upstream'): Job {
       }
       sources.push(result.data);
     }
-    const catalog = await loadCatalog(ctx);
+    const catalog = await loadCatalog(ctx, sources.find((s) => s.id === 'github-bfcm')?.event);
     for (const source of sources.filter((s) =>
       tier === 'upstream' ? s.id === 'github-bfcm' : fast.has(s.type) === (tier === 'fast'),
     )) {

@@ -217,6 +217,25 @@ describe('pickEvent', () => {
       'evergreen',
     );
   });
+  it('assigns dated offers to the new live season when the featured one ends', () => {
+    const holiday = {
+      slug: 'holiday-2026',
+      kind: 'seasonal' as const,
+      featured: false,
+      startsOn: '2026-12-08',
+      endsOn: '2027-01-05',
+    };
+    const handoff = new Date('2026-12-08T08:00:00Z');
+    const offer = { startsOn: '2026-12-08', endsOn: '2026-12-25' };
+    const seasons = [...events, holiday];
+    expect(pickEvent(seasons, offer, handoff)).toBe('holiday-2026');
+    expect(pickEvent(seasons, offer, handoff, { event: 'missing' })).toBe('holiday-2026');
+    expect(pickEvent(seasons, offer, handoff, { event: 'bfcm-2026' })).toBe('bfcm-2026');
+  });
+  it('applies an existing source binding to an undated offer', () => {
+    const offer = { startsOn: null, endsOn: null };
+    expect(pickEvent(events, offer, now, { event: 'bfcm-2026' })).toBe('bfcm-2026');
+  });
 });
 
 describe('checkDates', () => {
