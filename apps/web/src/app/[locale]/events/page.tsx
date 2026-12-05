@@ -5,6 +5,7 @@ import { EventCard } from '@/components/events/event-parts';
 import { Breadcrumbs } from '@/components/site/breadcrumbs';
 import { getEvents, getLang, getNow, getPublishedDeals } from '@/lib/data';
 import { eventPhase } from '@/lib/deal-view';
+import { isWinterAtmosphere, resolveSeasonTheme } from '@/lib/season-theme';
 import { alternatesFor, JsonLd, pageUrl } from '@/lib/seo';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -25,6 +26,8 @@ export default async function EventsPage() {
     getTranslations('common'),
   ]);
   const now = getNow();
+  const featured = events.find((e) => e.featured && eventPhase(e, now) !== 'ended') ?? null;
+  const winter = isWinterAtmosphere(resolveSeasonTheme(now, featured));
   const count = (slug: string) =>
     deals.filter((d) => d.event.slug === slug && dealState(d, now) !== 'ended').length;
   const seasonal = events.filter((e) => e.kind === 'seasonal');
@@ -62,6 +65,7 @@ export default async function EventsPage() {
                   count={count(event.slug)}
                   now={now}
                   highlight={section.key === 'live'}
+                  winter={winter}
                 />
               </li>
             ))}

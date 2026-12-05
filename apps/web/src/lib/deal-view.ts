@@ -234,6 +234,11 @@ export function eventRange(
   return `${dayLabel(e.startsOn, now, fmt)} – ${dayLabel(e.endsOn, now, fmt)}`;
 }
 
+/** True once an event key date has passed on the same Pacific calendar as `eventPhase`. */
+export function isPastEventDay(day: string, now: Date): boolean {
+  return daysBetween(calendarDay(now, DEFAULT_MERCHANT_TIME_ZONE), day) < 0;
+}
+
 /** "in 7 days" / "today" / "passed" for an event key date, on the same calendar as `eventPhase`. */
 export function relativeDay(day: string, now: Date, t: T): string {
   const diff = daysBetween(calendarDay(now, DEFAULT_MERCHANT_TIME_ZONE), day);

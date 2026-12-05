@@ -3,8 +3,10 @@ import type { Metadata } from 'next';
 import { getTranslations } from 'next-intl/server';
 import { Discovery, parsePage } from '@/components/deals/discovery';
 import { Hero } from '@/components/home/hero';
+import { SnowField } from '@/components/home/winter-scene';
 import { getEvents, getLang, getNow, getPublishedDeals } from '@/lib/data';
 import { eventPhase } from '@/lib/deal-view';
+import { isWinterAtmosphere, resolveSeasonTheme } from '@/lib/season-theme';
 import { alternatesFor, JsonLd, pageUrl } from '@/lib/seo';
 
 /**
@@ -51,29 +53,44 @@ export default async function HomePage(props: PageProps<'/[locale]'>) {
   ]);
   const now = getNow();
   const featured = featuredEvent(events, now);
+  const winter = isWinterAtmosphere(resolveSeasonTheme(now, featured));
   const filters = parseFilters(params);
   const activeCount = deals.filter((d) => dealState(d, now) !== 'ended').length;
   const home = pageUrl('/', locale);
 
   return (
     <>
-      <Hero event={featured} filters={filters} activeCount={activeCount} now={now} />
-      <section
-        aria-labelledby="deals-title"
-        className="mx-auto max-w-7xl px-4 pt-5 sm:px-6 sm:pt-7 lg:px-8"
+      <Hero
+        event={featured}
+        filters={filters}
+        activeCount={activeCount}
+        now={now}
+        winter={winter}
+      />
+      {/* In winter the catalog is a snowfield rising out of the sky; the page snow piles up on
+          its top edge (see globals.css and WinterCanvas). */}
+      <div
+        className={winter ? 'catalog-sheet' : undefined}
+        data-snow-ground={winter ? '' : undefined}
       >
-        <h2 id="deals-title" className="sr-only">
-          {t('discover.title')}
-        </h2>
-        <Discovery
-          deals={deals}
-          filters={filters}
-          page={parsePage(params.page)}
-          basePath="/"
-          hideSearch
-          now={now}
-        />
-      </section>
+        {winter && <SnowField />}
+        <section
+          aria-labelledby="deals-title"
+          className="mx-auto max-w-7xl px-4 pt-5 sm:px-6 sm:pt-7 lg:px-8"
+        >
+          <h2 id="deals-title" className="sr-only">
+            {t('discover.title')}
+          </h2>
+          <Discovery
+            deals={deals}
+            filters={filters}
+            page={parsePage(params.page)}
+            basePath="/"
+            hideSearch
+            now={now}
+          />
+        </section>
+      </div>
       <JsonLd
         data={{
           '@context': 'https://schema.org',

@@ -3,10 +3,10 @@
     "siteName": "Deal Index",
     "home": "Deal Index home",
     "title": "Deal Index · Software deals and coupon codes",
-    "description": "Curated software deals from Black Friday, Cyber Monday and other sales: real prices, renewal terms, coupon codes and deadlines.",
+    "description": "Curated software and SaaS deals, coupon codes, lifetime licenses and seasonal sales: real prices, renewal terms and deadlines spelled out.",
     "brandSub": "",
     "seasonTitle": "{event} Software Deals",
-    "keywords": "software deals,Black Friday software deals,Cyber Monday software deals,coupon codes,discount codes,lifetime deals,Mac app deals,SaaS deals"
+    "keywords": "software deals,SaaS deals,coupon codes,discount codes,lifetime deals,Mac app deals,developer tool deals"
   },
   "nav": {
     "label": "Main navigation",
@@ -137,6 +137,7 @@
     "genericTitle": "Software deals, spelled out",
     "genericText": "Compare real prices, renewal terms, coupon codes and deadlines.",
     "seasonSuffix": "Software Deals",
+    "endsOn": "Ends {date}",
     "subtitleCount": "{count, plural, one {# active deal} other {# active deals}}",
     "searchButton": "Search",
     "clearSearch": "Clear search",
@@ -162,6 +163,9 @@
     },
     "dealCount": "{count, plural, one {# active deal} other {# active deals}}",
     "open": "View deals",
+    "endedNotice": "This event has ended. Past offers are kept below for price reference.",
+    "browseCurrent": "Explore {event}",
+    "browseAllActive": "Browse active deals",
     "metaTitle": "{name} Software Deals",
     "metaDescription": "{count, plural, one {# software deal} other {# software deals}} for {name}, with coupon codes and deadlines. {tagline}"
   },
