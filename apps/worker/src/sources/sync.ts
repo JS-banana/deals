@@ -79,8 +79,12 @@ async function examine(
   decision: Awaited<ReturnType<typeof triage>>[number],
   catalog: Catalog,
   source: SourceConfig,
+  signalId: number | null,
 ) {
-  if (!decision.isDeal) return 'noise';
+  if (!decision.isDeal) {
+    ctx.log(`${source.id} #${signalId ?? 'preview'}: noise (${decision.reason ?? 'other'})`);
+    return 'noise';
+  }
   let url = decision.merchantUrl;
   if (!url && process.env.SEARCH_API_KEY && ['reddit', 'x', 'user_tip'].includes(source.type)) {
     // Ask the classifier to choose among returned links; the search result itself is never evidence.
@@ -121,6 +125,10 @@ async function examine(
     event: source.event,
   });
   if (result.status === 'retry') throw new Error(result.reason);
+  if (result.status === 'skip') {
+    const detail = result.reason === 'llm-skip' ? ` (${result.detail})` : '';
+    ctx.log(`${source.id} #${signalId ?? 'preview'}: ${result.reason}${detail}`);
+  }
   return result.status === 'proposal' ? (result.filed ? 'proposals' : 'duplicates') : result.reason;
 }
 
@@ -212,6 +220,7 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
         ? rows.map(({ signal }, index) => ({
             id: index,
             isDeal: true,
+            reason: null,
             productName: signal.title,
             offerType: 'discount' as const,
             merchantUrl: signal.candidateUrls[0] ?? null,
@@ -225,7 +234,7 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
       try {
         const decision = decisions[index];
         if (!decision) throw new Error('missing triage result');
-        const outcome = await examine(ctx, row.signal, decision, catalog, source);
+        const outcome = await examine(ctx, row.signal, decision, catalog, source, row.id);
         bump(ctx.stats, outcome);
         if (row.id !== null && !ctx.dryRun)
           await ctx.db

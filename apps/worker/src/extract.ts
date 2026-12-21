@@ -84,7 +84,21 @@ const optional = <T extends z.ZodType>(schema: T) => schema.nullish().transform(
 /** What the model returns; the pipeline fills in slug, website, URLs, `verified` and `checkedOn`. */
 const extractionSchema = z
   .object({
-    skip: z.object({ reason: z.string() }).nullish(),
+    skip: z
+      .object({
+        reason: z
+          .enum([
+            'out-of-scope',
+            'no-offer',
+            'ended',
+            'unavailable',
+            'unsafe',
+            'insufficient-evidence',
+            'other',
+          ])
+          .catch('other'),
+      })
+      .nullish(),
     product: z.object({ category: z.enum(CATEGORY_SLUGS), summary: shortSummary }).nullish(),
     deal: z
       .object({

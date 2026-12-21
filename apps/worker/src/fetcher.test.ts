@@ -67,6 +67,17 @@ describe('extractPage', () => {
     expect(sale.text).toBe('On sale until November 30.');
   });
 
+  it('separates bundle tiers without importing conflicting or hidden label prices', () => {
+    const tiers = extractPage(
+      `<button role="radio" aria-label="8 items for $15.00">8 Items<span>$319.92</span><span>$15.00</span></button><button role="radio" aria-label="3 items for $5.00">3 Items<span>$109.97</span><span>$5.00</span></button><button role="radio" aria-label="1 item for $2.00">1 Item $12.00</button><button role="radio" aria-label="1 item for €12.00">1 Item $12.00</button><button hidden role="radio" aria-label="2 items for $1">2 Items $1</button>`,
+      'https://store.example/pack',
+    );
+    expect(tiers.text).toContain('$15.00\n3 items for $5.00\n3 Items');
+    expect(tiers.text).not.toContain('$2.00');
+    expect(tiers.text).not.toContain('€12.00');
+    expect(tiers.text).not.toContain('2 items for');
+  });
+
   it('collects icon candidates with absolute URLs and sizes', () => {
     expect(page.icons).toEqual([
       { href: 'https://acme.test/favicon-32.png', rel: 'icon', size: 32, type: 'image/png' },

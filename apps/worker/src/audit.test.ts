@@ -6,6 +6,7 @@ import { replayMetrics } from './audit-eval.ts';
 import {
   AUDIT_SYSTEM,
   auditUser,
+  DEAL_SCOPE,
   EXTRACT_SYSTEM,
   extractSystem,
   RECHECK_SYSTEM,
@@ -662,6 +663,18 @@ it('includes JSON in every json_object system prompt and documents default-false
     ).sourceTrust,
   ).toBe('curated');
   expect(extractSystem(false)).toBe(EXTRACT_SYSTEM);
+});
+
+it('keeps digital scope independent of the curated evidence exception', () => {
+  for (const prompt of [EXTRACT_SYSTEM, extractSystem(true), AUDIT_SYSTEM]) {
+    expect(prompt).toContain(DEAL_SCOPE);
+    expect(prompt).not.toMatch(
+      /only software is relevant|not a software deal|product is not software/i,
+    );
+  }
+  expect(EXTRACT_SYSTEM).toContain('not merchant verification');
+  expect(EXTRACT_SYSTEM).not.toContain('take it from the curated UPSTREAM');
+  expect(extractSystem(true)).toContain('take it from the curated UPSTREAM');
 });
 
 describe('refined merchant quote matchers', () => {

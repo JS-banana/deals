@@ -104,7 +104,7 @@ describe('upstream helpers', () => {
     const catalog = {
       products: [
         product('tablepro', 'TablePro', ['tablepro.app']),
-        product('other', 'Other', ['apps.apple.com']),
+        product('other', 'Other', ['apps.apple.com', 'humblebundle.com', 'lizhi.shop']),
       ],
       events: [],
       targetEvent: 'bfcm-2026',
@@ -115,8 +115,12 @@ describe('upstream helpers', () => {
     expect(findKnown(catalog, { name: 'Renamed', url: 'https://tablepro.app/new' })?.slug).toBe(
       'tablepro',
     );
-    expect(
-      findKnown(catalog, { name: 'New App', url: 'https://apps.apple.com/us/app/new/id1' }),
-    ).toBeUndefined();
+    for (const url of [
+      'https://apps.apple.com/us/app/new/id1',
+      'https://www.humblebundle.com/books/new',
+      'https://lizhi.shop/products/new',
+    ]) {
+      expect(findKnown(catalog, { name: 'New App', url })).toBeUndefined();
+    }
   });
 });

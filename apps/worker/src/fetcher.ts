@@ -79,6 +79,22 @@ export function extractPage(
 
   $('script,style,noscript,svg,template,iframe,canvas,[hidden]').remove();
   const body = $('body');
+  // Adjacent tier controls otherwise collapse e.g. "$25.00" and "3 Items" into "$25.003 Items".
+  body.find('[role="radio"]').each((_, el) => {
+    const tier = $(el);
+    tier.before('\n').after('\n');
+    const label = tier.attr('aria-label')?.trim();
+    if (!label || tier.closest('[aria-hidden="true"]').length) return;
+    const match = /^(\d+ items?) for ([$€£¥]\d[\d,.]*)$/i.exec(label);
+    const visible = normalizeText(tier.text());
+    if (
+      match &&
+      visible.match(/\d+ items?/i)?.[0].toLowerCase() === match[1]?.toLowerCase() &&
+      visible.match(/[$€£¥]\d[\d,.]*/g)?.at(-1) === match[2]
+    ) {
+      tier.prepend($('<span>').text(`${label}\n`));
+    }
+  });
   body.find('br').replaceWith('\n');
   body.find(BLOCKS).each((_, el) => {
     $(el).before('\n').after('\n');
