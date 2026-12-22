@@ -14,7 +14,7 @@
 | `recheck`         | 复查商家页、记录价格和结束观测，并跟进未结束季节活动中的精选产品续期                                                     |
 | `review-pending`  | 按 ID 升序重审待审新增及更新提案，更新拟判，并按自动审批开关执行（支持 `--limit N`、`--dry-run`）                        |
 | `refresh-bundles` | 仅为指定 ID 的 Humble Bundle 待审新增提案重抓入门档商家证据，独立复审，不改原稿                                          |
-| `revise-pending`  | 按指定 ID 从官方页面重建入门档清单或试用权益，独立复审后用新提案替换旧稿                                                 |
+| `revise-pending`  | 按指定 ID 补证教育与创业计划，或重建入门档清单及试用权益                                                                 |
 | `audit-eval`      | 对有人工结论的原始提案及其商家快照只读回放，输出拟发布错单率、拟拒绝误杀率和可回放数（`--sample N`，默认 15）            |
 | `translate`       | 为缺英文或中文已变化的字段生成英文（支持 `--limit N`、`--refresh`、`--dry-run`）                                         |
 | `translate-eval`  | 抽样评估翻译质量，不写库（支持 `--sample N`，默认 15）                                                                   |
@@ -65,11 +65,12 @@ pnpm worker prune --dry-run
 
 补证与普通重审不同。先用 `pnpm worker refresh-bundles --ids 12,13 --dry-run`（替换为实际提案 ID，一次最多 50 条）检查拟判。只处理来源、最终链接与商品标识一致、唯一核验备注为域名未确认的官方 Humble Bundle 入门档。核对页面购买按钮和结构化档位、全量内容、售价、销售起止、有效状态及原有逐字段证据。消除已证明的域名扣分，不授予精选来源权限。缺项、变化、过期、冲突或审校未通过均不发布。去掉 `--dry-run` 且 `AUTO_APPROVE_CREATE=true` 时才允许事务发布。成功时在 `shadowDecision.supplement` 留存新快照 ID、复核输入、证据、置信度与原拟判，原快照及原稿保持不变，清理跳过两份快照。
 
-需要修订原稿时先运行 `pnpm worker revise-pending --ids 12,13 --dry-run`（最多 50 条）。只处理普通来源待审新增，要求来源、商家和最终链接一致、没有审核备注或引文丢失、仅域名待确认。核对试跑中的报价、领取限制与拟判后，单次运行 `AUTO_APPROVE_CREATE=true AUTO_REJECT_ENABLED=true pnpm worker revise-pending --ids 12,13`，仅传入已核对的 ID。两个开关缺一不可，不更改常驻配置。
+核对教育与创业计划、修订试用权益或入门档清单时，先运行 `pnpm worker revise-pending --ids 12,13 --dry-run`（最多 50 条）。只处理普通来源待审新增，要求来源、商家和最终链接一致、没有审核备注或引文丢失、仅域名待确认。核对试跑中的报价、领取限制与拟判后，单次运行 `AUTO_APPROVE_CREATE=true AUTO_REJECT_ENABLED=true pnpm worker revise-pending --ids 12,13`，仅传入已核对的 ID。两个开关缺一不可，不更改常驻配置。
 
 - Humble Bundle 仅在原线索完整清单与当前唯一入门档逐项一致时重建中文摘要，原价档、销售窗口和产品必须相符。明确起止时间优先，去掉多余的观测日。
 - Master.dev、GitKraken 学生试用及 Notion 创业计划仅识别已核实的官方领取页。权益时长、原档位和已有账户资格必须有对应原文。注册入口或地区可用性不能代替活动生效声明。
-- 每次重新抓取并独立审校，保留原稿、证据、旧快照与原拟判。审核通过后在同一事务内锁定原稿，保存新快照，提交并批准修订提案，再通过拒绝事务关闭被替代的旧稿。冲突则回滚，未通过者保持待审。随后执行 `pnpm worker translate` 并核对公开页面。
+- Tower 和 Raycast 的学生计划、GitLab 和 GitHub 的创业计划分别核对官方领取页、产品名、适用资格和逐字段引文。按计划核对免费期限、折扣排除项、融资阶段与席位，或平台额度和有效期。页面结构变化、金额不符、引文对不上时保留待审。具体匹配规则见 [programs.ts](../apps/worker/src/programs.ts)。
+- 每次重新抓取并独立审校，保留原稿、证据、旧快照与原拟判。原稿未变时，补证留在原提案中，直接按原稿走审批。确实修订了内容才在同一事务内锁定原稿，保存新快照，提交并批准修订提案，再通过拒绝事务关闭被替代的旧稿。冲突则回滚，未通过者保持待审。随后执行 `pnpm worker translate` 并核对公开页面。
 
 `recheck` 先复查常规报价，再用 `--limit` 的剩余额度跟进未结束季节活动中已发布报价全部结束的精选产品（`rank <= 50`）。复查最近结束的一笔对应的官方页，续期以原活动的新增提案提交。AI 新报价沿用同产品同活动中小于 1000 的最低排名。统计见 `renewalChecked` 和 `renewalProposals`。
 

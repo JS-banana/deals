@@ -12,9 +12,9 @@ import {
 } from '@deals/db';
 import { auditProposal, decideProposal, shouldExecute } from './audit.ts';
 import type { Page } from './fetcher.ts';
+import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import { type Job, saveSnapshot, today } from './runtime.ts';
 import { tierQuote } from './storefront.ts';
-import { isTrialPage, trialFacts } from './trials.ts';
 import { bump, errorMessage } from './util.ts';
 import { matchesTier, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
 
@@ -59,16 +59,27 @@ function prepare(p: typeof proposals.$inferSelect, page: Page, now: Date, revise
     confidence: Math.min(1, Math.round((confidence + 0.15) * 100) / 100),
     auditInputs: { ...auditInputs, notes: [] },
   };
-  if (revise && deal.offerType === 'free_trial') {
-    const trial = trialFacts(deal, text);
+  if (revise && isProgramPage(url, product.name)) {
     if (
-      !trial ||
-      trial.product !== product.name ||
       !deal.eligibility ||
       !p.evidence.some(
         (e) => e.field === 'eligibility' && e.url === url && text.includes(e.quote),
       ) ||
-      deal.oneTime ||
+      deal.oneTime
+    )
+      return;
+    const trial = trialFacts(deal, text);
+    if (!trial) {
+      const field = deal.offerType === 'discount' ? 'discountPercent' : 'benefitSummary';
+      if (
+        !p.evidence.some(
+          (e) => e.url === url && e.field === field && matchesProgram(deal, text, e.quote),
+        )
+      )
+        return;
+      return { ...common, payload, evidence: p.evidence };
+    }
+    if (
       !p.evidence.some(
         (e) => e.field === 'benefitSummary' && e.quote === trial.offer && e.url === url,
       )
@@ -172,7 +183,7 @@ export const refreshBundles: Job = async (ctx) => {
       if (
         !url ||
         (!official.test(url) &&
-          !(revise && p.payload?.deal.offerType === 'free_trial' && isTrialPage(url)))
+          !(revise && p.payload && isProgramPage(url, p.payload.product.name)))
       ) {
         bump(ctx.stats, 'unsupported');
         continue;
@@ -194,7 +205,8 @@ export const refreshBundles: Job = async (ctx) => {
         bump(ctx.stats, 'incomplete');
         continue;
       }
-      if (revise) ctx.log(`#${p.id}: ${candidate.payload.deal.benefitSummary?.zh}`);
+      const revised = !isDeepStrictEqual(candidate.payload, p.payload);
+      if (revised) ctx.log(`#${p.id}: ${candidate.payload.deal.benefitSummary?.zh}`);
       const audit = await auditProposal(ctx, candidate, page.text);
       const decision = decideProposal(candidate, page.text, audit, ctx.config.auto);
       ctx.log(
@@ -222,7 +234,7 @@ export const refreshBundles: Job = async (ctx) => {
           throw new Error('proposal changed or expired');
         const snapshotId = await saveSnapshot({ ...ctx, db: tx }, url, page);
         if (!snapshotId) throw new Error('missing refreshed snapshot');
-        if (revise) {
+        if (revised) {
           // AI approval must always publish the exact payload filed for independent review.
           const replacement = await fileProposal(tx, {
             ...candidate,

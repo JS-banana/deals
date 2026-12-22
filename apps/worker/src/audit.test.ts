@@ -3,6 +3,7 @@ import type { Evidence } from '@deals/db';
 import { describe, expect, it } from 'vitest';
 import { type AuditCandidate, type AuditResult, decideProposal, shouldExecute } from './audit.ts';
 import { replayMetrics } from './audit-eval.ts';
+import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import {
   AUDIT_SYSTEM,
   auditUser,
@@ -15,7 +16,6 @@ import {
   translateSystem,
 } from './prompts.ts';
 import { loadConfig } from './runtime.ts';
-import { trialFacts } from './trials.ts';
 import { matchesTier, missingMerchantEvidence } from './verify.ts';
 
 function merchantGaps(item: AuditCandidate, text: string) {
@@ -98,6 +98,86 @@ const decide = (result: AuditResult | null, item = candidate, text = page) =>
   decideProposal(item, text, result, policy);
 
 describe('merchant field evidence', () => {
+  it('requires a matching official student plan, duration, discount and exclusions', () => {
+    const offer = '6 months of Tower Pro, free';
+    const text = [
+      offer,
+      'Currently enrolled at an accredited college or university',
+      'Not eligible: high school or secondary school students.',
+    ].join('\n');
+    const tower: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: 'https://www.git-tower.com/education',
+      offerType: 'free_trial',
+      eligibility: { zh: '在读学生', en: '' },
+      plan: { zh: 'Pro 免费试用 · 6 个月', en: '' },
+      benefitSummary: { zh: '经认证的学院或大学在读学生可免费使用 Tower Pro 6 个月。', en: '' },
+    };
+    expect(isProgramPage(tower.merchantUrl, 'Tower Pro')).toBe(true);
+    expect(isProgramPage(tower.merchantUrl, 'Other')).toBe(false);
+    expect(isProgramPage(`${tower.merchantUrl}/redirect`, 'Tower Pro')).toBe(false);
+    expect(matchesProgram(tower, text, offer)).toBe(true);
+    expect(matchesProgram(tower, offer, offer)).toBe(false);
+    expect(
+      matchesProgram(tower, text.replace('6 months', '3 months'), '3 months of Tower Pro, free'),
+    ).toBe(false);
+    const pro: Deal = {
+      ...tower,
+      merchantUrl: 'https://www.raycast.com/pro',
+      offerType: 'discount',
+      discountPercent: 50,
+      code: null,
+      benefitSummary: null,
+      plan: { zh: 'Pro · 学生优惠', en: '' },
+    };
+    const quote = 'Yes, Raycast offers a Pro plan 50% discount to verified students.';
+    const page = `${quote} This only applies to the Raycast Pro plan, and not the Advanced AI add-on.`;
+    expect(matchesProgram(pro, page, quote)).toBe(true);
+    expect(matchesProgram(pro, quote, quote)).toBe(false);
+    expect(matchesProgram({ ...pro, discountPercent: 5 }, page, quote)).toBe(false);
+  });
+
+  it('does not mix startup tiers or change credit amounts or validity periods', () => {
+    const offer =
+      "Pre-Seed or Seed stage with up to $5M in external funding\nNew customers only\nDuring Year One, you'll receive:\nFree Ultimate license for a year (SaaS or self-managed) up to 20 seats";
+    const gitlab: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: 'https://about.gitlab.com/solutions/startups/',
+      offerType: 'free_trial',
+      plan: { zh: 'Ultimate 首年免费 · 最多 20 席', en: '' },
+      eligibility: { zh: '外部融资不超过 $5M', en: '' },
+      benefitSummary: { zh: '符合融资条件的新客户可免费使用 Ultimate 一年，最多 20 席。', en: '' },
+    };
+    expect(matchesProgram(gitlab, `\n${offer}\n`, offer)).toBe(true);
+    for (const changed of [
+      offer.replace('20 seats', '10 seats'),
+      offer.replace('Year One', 'Year Two'),
+      offer.replace('$5M', '$15M'),
+    ])
+      expect(matchesProgram(gitlab, `\n${changed}\n`, changed)).toBe(false);
+    const github: Deal = {
+      ...gitlab,
+      merchantUrl: 'https://github.com/enterprise/startups',
+      offerType: 'free_credit',
+      plan: { zh: '初创企业额度 · 最长 12 个月', en: '' },
+      benefitSummary: {
+        zh: '符合条件的初创企业可获最高 $10,000 平台额度，有效期最长 12 个月。',
+        en: '',
+      },
+    };
+    const quote =
+      'Eligible startups receive $10,000 in GitHub credits to use across the full GitHub Enterprise platform for up to 12 months.';
+    const check = (q: string) =>
+      matchesProgram(
+        github,
+        `${q}\nApply through a GitHub for Startups partner and be up and running in minutes.`,
+        q,
+      );
+    expect(check(quote)).toBe(true);
+    expect(check(quote.replace('$10,000', '$1,000'))).toBe(false);
+    expect(check(quote.replace('12 months', '2 months'))).toBe(false);
+  });
+
   it('binds trial duration, existing accounts and eligibility to the same official page', () => {
     const url = 'https://www.notion.com/startups';
     const offer = '3 months free with Notion AI included';

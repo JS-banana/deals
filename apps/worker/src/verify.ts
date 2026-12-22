@@ -1,6 +1,6 @@
 import { currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
 import type { Evidence, FieldChange } from '@deals/db';
-import { trialFacts } from './trials.ts';
+import { matchesProgram, trialFacts } from './programs.ts';
 
 /** Lower-risk comparison form: Unicode-folded, markdown markers dropped, whitespace collapsed. */
 export function fold(text: string): string {
@@ -716,6 +716,12 @@ export function missingMerchantEvidence(
     (field) =>
       !kept.some((e) => {
         if (e.field !== field) return false;
+        if (
+          field === 'benefitSummary' &&
+          page.url === deal.merchantUrl &&
+          matchesProgram(deal, page.text, e.quote)
+        )
+          return true;
         if (trial && field === 'benefitSummary' && e.quote === trial.offer)
           return deal.benefitSummary?.zh === trial.summary;
         if (trial && field === 'existingUsers') return e.quote === trial.account;
