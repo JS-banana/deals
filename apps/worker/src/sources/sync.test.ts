@@ -993,6 +993,146 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     ).rejects.toBe(rollback);
   });
 
+  it('rebuilds the new season from the merchant without changing the expired offer', async () => {
+    const rollback = new Error('rollback campaign');
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(918273)`);
+        const day = (n: number) => calendarDay(new Date(Date.now() + n * 86400000));
+        const event = `${prefix}-past`,
+          next = `${prefix}-current`;
+        for (const slug of [event, next])
+          await tx.insert(events).values({
+            slug,
+            kind: 'seasonal',
+            name: { zh: slug, en: slug },
+            tagline: { zh: '测试', en: 'Test' },
+            featured: slug === next,
+            startsOn: day(slug === next ? -3 : -30),
+            endsOn: day(slug === next ? 10 : -5),
+          });
+        const url = `https://${host}/season`;
+        const product = {
+          name: prefix,
+          slug: `${prefix}-seasonal-product`,
+          website: `https://${host}`,
+          category: 'developer' as const,
+          summary: { zh: '工具', en: 'Tool' },
+          logoPath: null,
+        };
+        const deal = dealSchema.parse({
+          plan: { zh: 'Pro 首购', en: '' },
+          billing: 'other',
+          discountPercent: 20,
+          priceAmount: null,
+          originalAmount: null,
+          currency: null,
+          discountAmount: null,
+          code: 'PAST',
+          noCode: false,
+          startsAt: null,
+          endsAt: null,
+          startsOn: null,
+          endsOn: day(-7),
+          dateZone: null,
+          observedLiveOn: null,
+          oneTime: false,
+          existingUsers: false,
+          terms: { zh: '旧码 PAST', en: '' },
+          renewal: null,
+          eligibility: null,
+          cardNote: null,
+          merchantUrl: url,
+          sourceUrl: url,
+          verified: false,
+          checkedOn: day(-9),
+        });
+        const create = await fileProposal(tx, {
+          kind: 'create',
+          payload: { product, event, deal },
+          reason: 'past',
+          dedupeKey: `${prefix}:past`,
+        });
+        if (!create) throw new Error('fixture');
+        const { dealId } = await approveProposal(tx, create);
+        const [snap] = await tx
+          .insert(pageSnapshots)
+          .values({ url, text: 'past', httpStatus: 200 })
+          .returning();
+        if (!dealId || !snap) throw new Error('fixture');
+        const pending = await fileProposal(tx, {
+          kind: 'update',
+          dealId,
+          sourceRef: url,
+          snapshotId: snap.id,
+          payload: { product, event, deal: { ...deal, endsOn: day(5) } },
+          changes: [{ field: 'endsOn', before: deal.endsOn, after: day(5) }],
+          auditInputs: { merchantUrl: url, upstreamText: '', notes: [], dropped: 0 },
+          shadowDecision: { action: 'manual_review', issues: [], summary: 'old code', score: 65 },
+          dedupeKey: `${prefix}:pending`,
+          reason: 'extension',
+        });
+        if (!pending) throw new Error('fixture');
+        const c: Ctx = {
+          ...ctx,
+          db: Object.assign(tx, { $client: db.$client }),
+          ids: [pending],
+          job: 'refresh-renewals',
+          stats: {},
+          config: loadConfig({ AUTO_APPROVE_CREATE: 'true', AUTO_REJECT_ENABLED: 'true' }),
+          extractLlm: {
+            json: async (request) =>
+              request.parse({
+                product: { summary: '工具', category: 'developer' },
+                deal: {
+                  plan: 'Pro 首购',
+                  billing: 'other',
+                  terms: '限 Pro',
+                  discountPercent: 30,
+                  endsOn: day(5),
+                },
+                evidence: [
+                  { field: 'endsOn', quote: `Ends ${day(5)}` },
+                  { field: 'discountPercent', quote: '30% off' },
+                ],
+                confidence: 0.95,
+              }),
+          },
+          fetcher: {
+            ...ctx.fetcher,
+            page: async (u) => ({
+              ...(await ctx.fetcher.page(u)),
+              text: `Pro 30% off\nEnds ${day(5)}`,
+            }),
+          },
+        };
+        await expect(
+          refreshBundles({ ...c, config: loadConfig({ AUTO_APPROVE_CREATE: 'true' }) }),
+        ).rejects.toThrow('AUTO_REJECT_ENABLED');
+        await refreshBundles({ ...c, dryRun: true });
+        expect(c.stats['shadow:auto_approve']).toBe(1);
+        await refreshBundles(c);
+        await refreshBundles(c);
+        const results = await listDeals(c.db, { productSlug: product.slug });
+        expect(results).toHaveLength(2);
+        expect(results.find((d) => d.id === dealId)).toMatchObject({
+          code: 'PAST',
+          endsOn: day(-7),
+        });
+        expect(results.find((d) => d.event.slug === next)).toMatchObject({
+          verified: true,
+          code: null,
+          discountPercent: 30,
+          endsOn: day(5),
+        });
+        expect(
+          (await tx.select().from(proposals).where(eq(proposals.id, pending)))[0],
+        ).toMatchObject({ status: 'rejected', snapshotId: snap.id });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
   it('verifies a deadline extension against a fresh price pair and never uses the create switch', async () => {
     const rollback = new Error('rollback deadline');
     await expect(

@@ -1,4 +1,4 @@
-import { currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
+import { calendarDay, currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
 import type { Evidence, FieldChange } from '@deals/db';
 import { matchesProgram, trialFacts } from './programs.ts';
 
@@ -613,6 +613,89 @@ export function matchesTier(deal: Deal, quote: string) {
 function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
   const { field } = evidence;
   const quote = fold(evidence.quote);
+  if (
+    field === 'priceAmount' &&
+    evidence.url === 'https://xcloud.host/vps-hosting/' &&
+    deal.merchantUrl === evidence.url &&
+    deal.currency === 'USD' &&
+    deal.plan.zh === 'Premium NVMe 6 GB · 24 个月预付' &&
+    text.includes(quote)
+  ) {
+    const term =
+      /^Premium NVMe 6 GB \| data-t=24 \| data-reg=def \$\d+\.\d{2}\/mo \$(\d+\.\d{2}) per 24 mo \| data-reg=sg \$\d+\.\d{2}\/mo \$\d+\.\d{2} per 24 mo$/.exec(
+        quote,
+      );
+    if (term) return Number(term[1]) === deal.priceAmount;
+  }
+  if (deal.merchantUrl === evidence.url && text.includes(quote)) {
+    if (deal.currency === 'USD' && (field === 'priceAmount' || field === 'originalAmount')) {
+      const firstYear =
+        /^(?:Etona Pro's first year is|Your first year of Pro annual for) \$(\d+(?:\.\d{2})?)(?: \(\$[\d.]+\/month\))? instead of \$(\d+(?:\.\d{2})?)$/.exec(
+          quote,
+        );
+      if (
+        firstYear &&
+        text
+          .split(quote)
+          .slice(1)
+          .every((part) => !/^[\d.,]/.test(part)) &&
+        deal.billing === 'first_year' &&
+        ['https://etona.app/', 'https://claudekit.app/pricing'].includes(evidence.url)
+      )
+        return (
+          Number(firstYear[1]) === deal.priceAmount && Number(firstYear[2]) === deal.originalAmount
+        );
+      const wins =
+        /^(\d+)% OFF Christmas Offer Ends .+? Wins Single \$[\d.]+ \$[\d.]+ Wins Pro \$(\d+\.\d{2}) \$(\d+\.\d{2})$/.exec(
+          quote,
+        );
+      if (wins && evidence.url === 'https://wins.cool/' && /^Pro\b/.test(deal.plan.zh))
+        return (
+          Number(wins[1]) === deal.discountPercent &&
+          Number(wins[2]) === deal.originalAmount &&
+          Number(wins[3]) === deal.priceAmount
+        );
+      const app = /^Note notes & widget \$(\d+\.\d{2}) Share$/.exec(quote);
+      if (app && evidence.url === 'https://apps.apple.com/us/app/note/id1602765272')
+        return (
+          field === 'priceAmount' &&
+          Number(app[1]) === deal.priceAmount &&
+          deal.billing === 'one_time'
+        );
+    }
+    if (
+      evidence.url === 'https://claudekit.app/pricing' &&
+      ['endsAt', 'dateZone'].includes(field) &&
+      quote.startsWith('Holiday price · ends Dec 31, 11:59 PM India time') &&
+      deal.endsAt &&
+      deal.endsOn?.endsWith('-12-31')
+    ) {
+      const year = Number(deal.endsOn.slice(0, 4));
+      return (
+        deal.dateZone === 'Asia/Kolkata' &&
+        text.includes(`Price change: 00:00 India time on Jan 1, ${year + 1}`) &&
+        Date.parse(deal.endsAt) === Date.parse(`${deal.endsOn}T23:59:00+05:30`)
+      );
+    }
+  }
+  // The merchant supplies an absolute epoch. The date and display zone must
+  // describe that same instant, including a possible next-day rollover in China.
+  if (
+    deal.merchantUrl === evidence.url &&
+    /^https:\/\/lizhi\.shop\/products\/[\w-]+$/.test(evidence.url) &&
+    ['endsOn', 'endsAt', 'dateZone'].includes(field) &&
+    quote.startsWith('活动倒计时截止:')
+  ) {
+    const timer = /^活动倒计时截止:(\S+) \(Unix (\d{10})\)$/.exec(quote);
+    if (!timer || !text.includes(quote) || !deal.endsAt || deal.dateZone !== 'Asia/Shanghai')
+      return false;
+    const instant = new Date(Number(timer[2]) * 1000);
+    return (
+      timer[1] === instant.toISOString() &&
+      Date.parse(deal.endsAt) === instant.getTime() &&
+      deal.endsOn === calendarDay(instant, deal.dateZone)
+    );
+  }
   if (
     deal.offerType === 'bundle' &&
     /^https:\/\/www\.humblebundle\.com\/(books|software)\/[\w-]+$/.test(evidence.url)

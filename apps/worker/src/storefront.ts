@@ -91,7 +91,10 @@ export function humbleWindow($: CheerioAPI, url: URL) {
   }
 }
 
-export function lizhiProduct($: CheerioAPI, url: URL): { id?: string; deadline?: string } {
+export function lizhiProduct(
+  $: CheerioAPI,
+  url: URL,
+): { id?: string; deadline?: string; limit?: number } {
   if (url.origin !== 'https://lizhi.shop' || !/^\/products\/[\w-]+\/?$/.test(url.pathname))
     return {};
   const goods = $('input#goods_id[type="hidden"]');
@@ -104,9 +107,43 @@ export function lizhiProduct($: CheerioAPI, url: URL): { id?: string; deadline?:
     banner.length === 1
       ? /^alpine_countdown\((\d{10}),/.exec(banner.attr('x-data') ?? '')?.[1]
       : undefined;
+  // Alpine's inventory warnings are initially hidden for every SKU, including
+  // in-stock ones. Never remove an unconditional sold-out notice.
+  $('div[x-show]').each((_, el) => {
+    const node = $(el);
+    if (node.text().trim() !== '已售罄' || !/^display:\s*none;?$/.test(node.attr('style') ?? ''))
+      return;
+    if (
+      [
+        'isSoldOut',
+        'isSoldOut && !skuPopVisible',
+        '!isShowJoinVip && isSoldOut && skuPopVisible',
+      ].includes(node.attr('x-show') ?? '')
+    )
+      node.text('库存提示模板（仅在 isSoldOut 时显示）');
+  });
+  const tips = $('.stepper-popup-txt[x-show="addTipsShow"]').toArray();
+  const scripts = $('script:not([src])').text();
+  const limits = [...scripts.matchAll(/\bmaxGoodsNum:\s*([1-9]\d*)\s*,/g)];
+  const limit = Number(limits[0]?.[1]);
+  const consistent =
+    limits.length === 1 &&
+    /let order_page = "1";/.test(scripts) &&
+    tips.length >= 2 &&
+    tips.every(
+      (el) => $(el).text().replace(/\s/g, '') === `本商品促销期间限购${limit}件，超量按原价结算。`,
+    ) &&
+    $('[pro_limit_buy]')
+      .toArray()
+      .every((el) => ['0', String(limit)].includes($(el).attr('pro_limit_buy') ?? ''));
+  // Only the hidden, overwritten placeholder is unrelated to this product.
+  const popup = $('#proAlert.d-none #pro_count');
+  if (consistent && popup.length === 1 && scripts.includes("$('#pro_count').text(pro_limit_buy)"))
+    popup.text('动态值');
   if (!end) return { id };
   return {
     id,
+    ...(consistent ? { limit } : {}),
     deadline: `活动倒计时截止：${new Date(Number(end) * 1000).toISOString()} (Unix ${end})`,
   };
 }
@@ -158,4 +195,37 @@ export async function lizhiPrices(raw: Fetcher['raw'], goodsId: string, signal: 
     signal.throwIfAborted();
     // A missing secondary response must not discard a usable product page.
   }
+}
+
+// xCloud renders multiple regions and three billing periods in one table cell.
+// Keep the default region and Singapore separate; the crossed-out monthly rate
+// is not an original price for the whole term.
+export function xcloudTerm($: CheerioAPI, url: URL) {
+  if (url.href !== 'https://xcloud.host/vps-hosting/') return;
+  const selected = $('[data-city][aria-selected="true"]');
+  if (
+    $('[data-region-label]').text().trim() !== 'Washington DC' ||
+    selected.length !== 1 ||
+    selected.attr('data-city') !== 'Washington DC' ||
+    !$('[data-city="Singapore"][data-flag="sg"]').length
+  )
+    return;
+  const row = $('tr').filter(
+    (_, el) =>
+      $(el).text().trim().startsWith('6 GB') &&
+      $(el).text().includes('Get started: Premium NVMe 6 GB'),
+  );
+  if (row.length !== 1 || row.closest('[hidden],template,noscript').length) return;
+  const terms = row.find('.srv__price[data-t="24"]');
+  if (terms.length !== 2) return;
+  const quotes: string[] = [];
+  for (const region of ['def', 'sg']) {
+    const term = terms.filter((_, el) => $(el).attr('data-reg') === region);
+    if (term.length !== 1) return;
+    const pair = /^\$[\d.]+\$(\d+\.\d{2})\/mo\$(\d+\.\d{2}) per 24 mo$/.exec(term.text().trim());
+    if (!pair || Math.round(Number(pair[1]) * 100) * 24 !== Math.round(Number(pair[2]) * 100))
+      return;
+    quotes.push(`data-reg=${region} $${pair[1]}/mo $${pair[2]} per 24 mo`);
+  }
+  return `Premium NVMe 6 GB | data-t=24 | ${quotes.join(' | ')}`;
 }
