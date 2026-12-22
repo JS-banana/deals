@@ -1,24 +1,35 @@
 import { isDeepStrictEqual } from 'node:util';
 import { dealState } from '@deals/core';
-import { and, approveProposal, type Evidence, eq, inArray, proposals } from '@deals/db';
+import {
+  and,
+  approveProposal,
+  type Evidence,
+  eq,
+  fileProposal,
+  inArray,
+  proposals,
+  rejectProposal,
+} from '@deals/db';
 import { auditProposal, decideProposal, shouldExecute } from './audit.ts';
 import type { Page } from './fetcher.ts';
-import { type Job, saveSnapshot } from './runtime.ts';
+import { type Job, saveSnapshot, today } from './runtime.ts';
 import { tierQuote } from './storefront.ts';
+import { isTrialPage, trialFacts } from './trials.ts';
 import { bump, errorMessage } from './util.ts';
 import { matchesTier, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
 
 const unconfirmed = '商家域名尚未经独立确认';
 const official = /^https:\/\/www\.humblebundle\.com\/(?:books|software)\/[\w-]+$/;
 
-/** Supplement an unchanged entry tier, never replace it with a different price, tier or campaign. */
-export function supplementBundle(p: typeof proposals.$inferSelect, page: Page, now: Date) {
+/** Keep offer identity, price, tier and campaign fixed for both review modes. */
+function prepare(p: typeof proposals.$inferSelect, page: Page, now: Date, revise: boolean) {
   const { payload, auditInputs, confidence } = p;
   const { tier, url, text } = page;
   if (
     !payload ||
     !auditInputs ||
-    !tier ||
+    p.reviewNote ||
+    p.dealId !== null ||
     page.error ||
     page.status !== 200 ||
     p.kind !== 'create' ||
@@ -31,18 +42,77 @@ export function supplementBundle(p: typeof proposals.$inferSelect, page: Page, n
     auditInputs.notes.length !== 1 ||
     auditInputs.notes[0] !== unconfirmed ||
     confidence === null ||
-    !official.test(url) ||
+    payload.deal.merchantUrl !== url ||
+    payload.deal.sourceUrl !== url ||
     url !== p.sourceRef ||
     url !== auditInputs.merchantUrl
   )
     return;
-  const { deal, product } = payload;
+  const { product } = payload;
+  let { deal } = payload;
+  if (dealState(deal, now) === 'ended' || dealState(deal, now) === 'upcoming') return;
   const lines = text.split('\n');
+  if (lines.some((line) => line.length <= 240 && statesOfferEnded(line))) return;
+  // Reverse only the domain penalty. No curated trust or quote-drop waiver.
+  const common = {
+    changes: p.changes,
+    confidence: Math.min(1, Math.round((confidence + 0.15) * 100) / 100),
+    auditInputs: { ...auditInputs, notes: [] },
+  };
+  if (revise && deal.offerType === 'free_trial') {
+    const trial = trialFacts(deal, text);
+    if (
+      !trial ||
+      trial.product !== product.name ||
+      !deal.eligibility ||
+      !p.evidence.some(
+        (e) => e.field === 'eligibility' && e.url === url && text.includes(e.quote),
+      ) ||
+      deal.oneTime ||
+      !p.evidence.some(
+        (e) => e.field === 'benefitSummary' && e.quote === trial.offer && e.url === url,
+      )
+    )
+      return;
+    // An invitation to sign up is not a dated observation of a live sale.
+    const corrected = {
+      ...deal,
+      checkedOn: today(),
+      observedLiveOn: null,
+      existingUsers: true,
+      benefitSummary: { zh: trial.summary, en: '' },
+    };
+    const evidence = p.evidence.filter(
+      (e) => !['existingUsers', 'benefitSummary', 'observedLiveOn'].includes(e.field),
+    );
+    evidence.push(
+      { field: 'benefitSummary', quote: trial.offer, url },
+      { field: 'existingUsers', quote: trial.account, url },
+    );
+    return { ...common, payload: { ...payload, deal: corrected }, evidence };
+  }
+  if (!tier || !official.test(url)) return;
   const window = `bundlePage: startDate=${tier.startDate} endDate=${tier.endDate}`;
   const quote = tierQuote(tier);
+  if (revise) {
+    // The old lead fixes the membership; only the fresh matching storefront tier is proof.
+    if (
+      matchesTier(deal, quote) ||
+      !auditInputs.upstreamText.endsWith(`该档完整清单：${tier.items.join('；')}`)
+    )
+      return;
+    deal = {
+      ...deal,
+      checkedOn: today(),
+      // The exact sale window proves liveness without inferring it from an old CTA.
+      observedLiveOn: null,
+      benefitSummary: {
+        zh: `支付 $${tier.amount} 可获得 ${tier.items.length} 项内容：${tier.items.join('、')}。`,
+        en: '',
+      },
+    };
+  }
   if (
-    deal.merchantUrl !== url ||
-    deal.sourceUrl !== url ||
     deal.offerType !== 'bundle' ||
     deal.currency !== 'USD' ||
     deal.priceAmount !== tier.amount ||
@@ -61,30 +131,29 @@ export function supplementBundle(p: typeof proposals.$inferSelect, page: Page, n
     deal.startsOn !== tier.startDate.slice(0, 10) ||
     deal.endsOn !== tier.endDate.slice(0, 10) ||
     !new RegExp(`(?:^|[^0-9])${tier.items.length}\\s*(?:项|本)`).test(deal.plan.zh) ||
-    !lines.includes(`${tier.items.length} items for $${tier.amount.toFixed(2)}`) ||
-    lines.some((line) => line.length <= 240 && statesOfferEnded(line))
+    !lines.includes(`${tier.items.length} items for $${tier.amount.toFixed(2)}`)
   )
     return;
 
-  const evidence: Evidence[] = [...p.evidence];
+  const evidence: Evidence[] = revise
+    ? p.evidence.filter((e) => !['benefitSummary', 'observedLiveOn'].includes(e.field))
+    : [...p.evidence];
   for (const field of ['startsOn', 'endsOn', 'startsAt', 'endsAt'])
     evidence.push({ field, quote: window, url });
   evidence.push(
     { field: 'priceAmount', quote: `Sale price: USD ${tier.amount}`, url },
     { field: 'benefitSummary', quote, url },
   );
-  // Reverse only the exact domain penalty charged in extractCandidate. No curated trust or drop waiver.
-  return {
-    payload,
-    evidence,
-    changes: p.changes,
-    confidence: Math.min(1, Math.round((confidence + 0.15) * 100) / 100),
-    auditInputs: { ...auditInputs, notes: [] },
-  };
+  return { ...common, payload: { ...payload, deal }, evidence };
 }
 
 export const refreshBundles: Job = async (ctx) => {
   if (!ctx.ids?.length) throw new Error('explicit proposal IDs required');
+  const revise = ctx.job === 'revise-pending';
+  if (revise && !ctx.dryRun && (!ctx.config.auto.create || !ctx.config.auto.reject))
+    throw new Error(
+      'revise-pending requires AUTO_APPROVE_CREATE=true and AUTO_REJECT_ENABLED=true',
+    );
   const rows = await ctx.db
     .select()
     .from(proposals)
@@ -100,12 +169,16 @@ export const refreshBundles: Job = async (ctx) => {
     ctx.signal.throwIfAborted();
     try {
       const url = p.payload?.deal.merchantUrl;
-      if (!url || !official.test(url)) {
+      if (
+        !url ||
+        (!official.test(url) &&
+          !(revise && p.payload?.deal.offerType === 'free_trial' && isTrialPage(url)))
+      ) {
         bump(ctx.stats, 'unsupported');
         continue;
       }
       const page = await ctx.fetcher.page(url);
-      const candidate = supplementBundle(p, page, new Date());
+      const candidate = prepare(p, page, new Date(), revise);
       if (!candidate) {
         ctx.log(
           `#${p.id}: not eligible for automatic supplementation (${page.error ?? 'check merchant, tier and dates'})`,
@@ -121,6 +194,7 @@ export const refreshBundles: Job = async (ctx) => {
         bump(ctx.stats, 'incomplete');
         continue;
       }
+      if (revise) ctx.log(`#${p.id}: ${candidate.payload.deal.benefitSummary?.zh}`);
       const audit = await auditProposal(ctx, candidate, page.text);
       const decision = decideProposal(candidate, page.text, audit, ctx.config.auto);
       ctx.log(
@@ -143,11 +217,49 @@ export const refreshBundles: Job = async (ctx) => {
         if (
           !locked ||
           !isDeepStrictEqual(locked, p) ||
-          dealState(candidate.payload.deal, new Date()) !== 'live'
+          ['ended', 'upcoming'].includes(dealState(candidate.payload.deal, new Date()))
         )
           throw new Error('proposal changed or expired');
         const snapshotId = await saveSnapshot({ ...ctx, db: tx }, url, page);
         if (!snapshotId) throw new Error('missing refreshed snapshot');
+        if (revise) {
+          // AI approval must always publish the exact payload filed for independent review.
+          const replacement = await fileProposal(tx, {
+            ...candidate,
+            kind: 'create',
+            sourceRef: url,
+            snapshotId,
+            dedupeKey: `revision:${p.id}`,
+            reason: `商家补证修订原提案 #${p.id}`,
+            shadowDecision: decision,
+          });
+          if (!replacement) throw new Error('revision already exists');
+          const published = await approveProposal(
+            tx,
+            replacement,
+            undefined,
+            decision.summary,
+            'ai',
+          );
+          if (!published.dealId || published.conflict)
+            throw new Error(published.conflict ?? 'approval failed');
+          const summary = `已由补证提案 #${replacement} 发布为报价 #${published.dealId}`;
+          await tx
+            .update(proposals)
+            .set({
+              shadowDecision: {
+                action: 'auto_reject',
+                score: null,
+                issues: [],
+                summary,
+                previousDecision: p.shadowDecision,
+              },
+            })
+            .where(eq(proposals.id, p.id));
+          if (!(await rejectProposal(tx, p.id, summary, 'ai')))
+            throw new Error('revision conflict');
+          return;
+        }
         const supplement = {
           snapshotId,
           evidence: candidate.evidence,

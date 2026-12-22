@@ -1,5 +1,6 @@
 import { currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
 import type { Evidence, FieldChange } from '@deals/db';
+import { trialFacts } from './trials.ts';
 
 /** Lower-risk comparison form: Unicode-folded, markdown markers dropped, whitespace collapsed. */
 export function fold(text: string): string {
@@ -225,6 +226,13 @@ export function mergeVolatile(
   const merged: Record<string, unknown> = { ...before };
   const changes: FieldChange[] = [];
   for (const field of VOLATILE_FIELDS) {
+    // Extraction intentionally leaves discount and lifetime summaries empty.
+    if (
+      field === 'benefitSummary' &&
+      (before.offerType === 'discount' || before.offerType === 'lifetime') &&
+      before.benefitSummary === null
+    )
+      continue;
     const after = extracted[field];
     if (after === undefined || after === null) continue;
     // Missing "no code needed" wording is not evidence that the code requirement appeared.
@@ -703,8 +711,16 @@ export function missingMerchantEvidence(
     if (deal[field]) fields.add(field);
   for (const { field } of changes) if (field !== 'checkedOn') fields.add(field);
   const text = fold(page.text);
+  const trial = page.url === deal.merchantUrl && trialFacts(deal, page.text);
   const gaps = [...fields].filter(
-    (field) => !kept.some((e) => e.field === field && sourceSupports(deal, e, text)),
+    (field) =>
+      !kept.some((e) => {
+        if (e.field !== field) return false;
+        if (trial && field === 'benefitSummary' && e.quote === trial.offer)
+          return deal.benefitSummary?.zh === trial.summary;
+        if (trial && field === 'existingUsers') return e.quote === trial.account;
+        return sourceSupports(deal, e, text);
+      }),
   );
   if (!kept.length && !gaps.length) gaps.push('商家引文');
   return gaps;
