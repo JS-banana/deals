@@ -769,6 +769,29 @@ export function missingMerchantEvidence(
     evidence.filter((e) => e.url === page.url),
     [page],
   );
+  const observed = deal.observedEndedAt ? Date.parse(deal.observedEndedAt) : NaN;
+  // Humble replaces the whole purchase panel with a dated end notice. Only a
+  // status observation can rely on it. Never infer prices or verify the old deal.
+  if (
+    page.url === deal.merchantUrl &&
+    /^https:\/\/www\.humblebundle\.com\/(books|software)\/[\w-]+$/.test(page.url) &&
+    deal.offerType === 'bundle' &&
+    observed <= Date.now() &&
+    changes.some(
+      (c) => c.field === 'observedEndedAt' && c.before === null && c.after === deal.observedEndedAt,
+    ) &&
+    changes.every((c) => c.field === 'observedEndedAt' || c.field === 'checkedOn') &&
+    !/Add to Cart|bundlePage:|Offer Ends in/i.test(page.text) &&
+    kept.some((e) => {
+      if (e.field !== 'observedEndedAt' || !page.text.split('\n').includes(e.quote)) return false;
+      const dates =
+        /^Offer Ended ([A-Z][a-z]+ \d{1,2}, \d{4}) - ([A-Z][a-z]+ \d{1,2}, \d{4})$/.exec(e.quote);
+      if (!dates?.[1] || !dates[2]) return false;
+      const end = Date.parse(`${dates[2]} UTC`);
+      return Date.parse(`${dates[1]} UTC`) < end && end + 86400000 < observed;
+    })
+  )
+    return [];
   const fields = new Set<string>(
     [
       'benefitSummary',
@@ -800,7 +823,9 @@ export function missingMerchantEvidence(
       !kept.some((e) => {
         if (e.field !== field) return false;
         if (
-          field === 'benefitSummary' &&
+          (field === 'benefitSummary' ||
+            (field === 'estimatedValue' &&
+              page.url === 'https://azure.microsoft.com/en-us/free/students/')) &&
           page.url === deal.merchantUrl &&
           matchesProgram(deal, page.text, e.quote)
         )

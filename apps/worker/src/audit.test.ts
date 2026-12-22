@@ -385,6 +385,55 @@ describe('merchant field evidence', () => {
     };
     expect(merchantGaps(item, `${page}\n${quote}`)).toContain('observedEndedAt');
   });
+  it('accepts only an archived Humble end panel for a status-only observation', () => {
+    const url = 'https://www.humblebundle.com/software/tools';
+    const quote = 'Offer Ended October 15, 2024 - December 3, 2024';
+    const after = '2024-12-06T00:00:00.000Z';
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      offerType: 'bundle',
+      observedEndedAt: after,
+    };
+    const changes = [{ field: 'observedEndedAt', before: null, after }];
+    const check = (text: string, extra = false) =>
+      missingMerchantEvidence(
+        deal,
+        extra ? [...changes, { field: 'priceAmount', before: 30, after: 19 }] : changes,
+        [{ field: 'observedEndedAt', url, quote }],
+        { url, text },
+      );
+    expect(check(quote)).toEqual([]);
+    expect(check(quote, true)).toContain('priceAmount');
+    expect(check(`${quote}\nAdd to Cart`)).toContain('priceAmount');
+    expect(check(`If ${quote}`)).toContain('priceAmount');
+    expect(check(quote.replace('2024', '2027'))).toContain('observedEndedAt');
+  });
+
+  it('checks the exact student grant against the Microsoft account, term and value', () => {
+    const url = 'https://azure.microsoft.com/en-us/free/students/';
+    const quote = '$ 100 credit\nto use on Azure services within 12 months';
+    const text = [
+      quote,
+      'Available only to full-time university students*',
+      'There is a limit of one account per person.',
+      'Free (no credit card required) with a $100 credit, which can be used within 12 months on most Azure products.',
+    ].join('\n');
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      offerType: 'free_credit',
+      oneTime: false,
+      estimatedValue: 100,
+      eligibility: { zh: '全日制大学生', en: '' },
+      plan: { zh: '学生额度 · 12 个月 · 每人 1 个账户', en: '' },
+      benefitSummary: { zh: '全日制大学生可获得 $100 云服务额度，须在 12 个月内使用。', en: '' },
+    };
+    expect(matchesProgram(deal, text, quote)).toBe(true);
+    expect(matchesProgram(deal, text.replace('full-time', 'part-time'), quote)).toBe(false);
+    expect(matchesProgram({ ...deal, estimatedValue: 200 }, text, quote)).toBe(false);
+  });
+
   it('rechecks stored quotes against the snapshot body', () => {
     expect(merchantGaps(candidate, page.replace('USD 19', 'USD 99'))).toContain('priceAmount');
   });

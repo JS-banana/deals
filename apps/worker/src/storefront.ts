@@ -122,6 +122,8 @@ export function lizhiProduct(
     )
       node.text('库存提示模板（仅在 isSoldOut 时显示）');
   });
+  // This dialog is present even for in-stock products. Keep visible warnings.
+  $('#noStoreNumTips.d-none').remove();
   const tips = $('.stepper-popup-txt[x-show="addTipsShow"]').toArray();
   const scripts = $('script:not([src])').text();
   const limits = [...scripts.matchAll(/\bmaxGoodsNum:\s*([1-9]\d*)\s*,/g)];

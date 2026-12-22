@@ -12,6 +12,7 @@ import {
   inArray,
   type NewProposal,
   type ProposalPayload,
+  pageSnapshots,
   products,
   proposals,
   rejectProposal,
@@ -319,6 +320,41 @@ describe.skipIf(!databaseUrl)('proposal review transactions', () => {
     expect(published?.priceAmount).toBe(winner.payload.deal.priceAmount);
   });
 
+  it('hides only the reviewed version of a published offer with an explicit withdrawal flag', async () => {
+    const { dealId, payload } = await createDeal();
+    const [snapshot] = await db
+      .insert(pageSnapshots)
+      .values({ url: payload.deal.merchantUrl, httpStatus: 404, error: 'http-404' })
+      .returning();
+    if (!snapshot) throw new Error('missing snapshot');
+    const flag: Partial<NewProposal> = {
+      kind: 'flag',
+      dealId,
+      snapshotId: snapshot.id,
+      sourceRef: payload.deal.merchantUrl,
+      shadowDecision: decision('auto_approve'),
+      changes: [{ field: 'status', before: 'published', after: 'hidden' }],
+    };
+    const run = (id: number) => approveProposal(db, id, undefined, '404', 'ai');
+    try {
+      await expect(run(await file(payload, { ...flag, changes: [] }))).rejects.toThrow('下架依据');
+      const stale = await file({ ...payload, deal: { ...payload.deal, priceAmount: 39 } }, flag);
+      expect((await run(stale)).conflict).toBeTruthy();
+      expect((await proposal(stale)).status).toBe('pending');
+      const id = await file(payload, flag);
+      expect(await run(id)).toEqual({ dealId, conflict: null });
+      expect((await db.select().from(deals).where(eq(deals.id, dealId)))[0]?.status).toBe('hidden');
+      expect(await proposal(id)).toMatchObject({
+        status: 'approved',
+        reviewedBy: 'ai',
+        approvedPayload: payload,
+      });
+    } finally {
+      await db.delete(proposals).where(eq(proposals.snapshotId, snapshot.id));
+      await db.delete(pageSnapshots).where(eq(pageSnapshots.id, snapshot.id));
+    }
+  });
+
   it('applies an audited end observation to a deal that still has a future advertised deadline', async () => {
     const { dealId, payload } = await createDeal();
     const endsAt = '2026-12-01T00:00:00.000Z';
@@ -341,7 +377,7 @@ describe.skipIf(!databaseUrl)('proposal review transactions', () => {
       reviewedBy: 'ai',
       reviewEdited: false,
       payload: { deal: { verified: false } },
-      approvedPayload: { deal: { verified: true, observedEndedAt, endsAt } },
+      approvedPayload: { deal: { verified: false, observedEndedAt, endsAt } },
     });
   });
 

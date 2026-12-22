@@ -158,12 +158,22 @@ export function extractPage(
       tier.prepend($('<span>').text(`${label}\n`));
     }
   });
+  // Inline coupon chips can touch the label and expiry without whitespace.
+  body.find('code').each((_, el) => {
+    if (/^[A-Za-z0-9_-]{3,64}$/.test($(el).text())) $(el).before(' ').after(' ');
+  });
   body.find('br').replaceWith('\n');
   body.find(BLOCKS).each((_, el) => {
     $(el).before('\n').after('\n');
   });
   body.find('td,th').after(' | ');
-  const bodyText = normalizeText(body.text());
+  let bodyText = normalizeText(body.text());
+  if (saleWindow) {
+    // Only suppress the unhydrated timer when the matching sale dates are available.
+    bodyText = bodyText.replace(/^Offer Ends in 00d : 00h : 00m : 00s$/gm, '');
+  }
+  if (url.origin === 'https://www.humblebundle.com')
+    bodyText = bodyText.replace(/^Offer Ended(?=[A-Z][a-z]+ \d{1,2}, \d{4} - )/gm, 'Offer Ended ');
 
   const tier = saleWindow?.tier;
   const head = [
