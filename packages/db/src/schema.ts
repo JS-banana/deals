@@ -160,6 +160,8 @@ export interface AuditInputs {
 }
 
 export interface ShadowDecision {
+  /** Preserve the original assessment when a maintenance decision closes a stale proposal. */
+  previousDecision?: ShadowDecision | null;
   /** Exact supplemental review inputs; the original proposal and snapshot stay untouched. */
   supplement?: {
     snapshotId: number;

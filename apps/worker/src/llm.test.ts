@@ -1,7 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { isOpenAi, requestBody } from './llm.ts';
+import { isOpenAi, recordUsage, requestBody } from './llm.ts';
 
 const messages = [{ role: 'user' as const, content: 'hi' }];
+
+it('prices cached inputs separately, without billing reasoning twice or pricing unsupported calls', () => {
+  const stats: Record<string, number> = {};
+  const usage = {
+    prompt_tokens: 1000,
+    completion_tokens: 200,
+    total_tokens: 1200,
+    prompt_tokens_details: { cached_tokens: 400 },
+    completion_tokens_details: { reasoning_tokens: 100 },
+  };
+  recordUsage(stats, 'gpt-6.1-terra', usage, true);
+  recordUsage(stats, 'gpt-6-luna', usage, true);
+  recordUsage(stats, 'gpt-6.1-terra', usage, false);
+  recordUsage(stats, 'gpt-6.3-astra', undefined, true);
+  recordUsage(stats, 'other', usage, true);
+  expect(stats).toMatchObject({
+    llmCalls: 5,
+    tokens: 4800,
+    unpricedCalls: 3,
+    'llm:gpt-6.1-terra:input': 2000,
+    'llm:gpt-6.1-terra:reasoning': 200,
+    'llm:gpt-6.1-terra:estimatedUSD': 0.00162,
+    'llm:gpt-6-luna:estimatedUSD': 0.000164,
+  });
+});
 
 describe('requestBody (provider param mapping)', () => {
   const openai = { baseUrl: 'https://api.openai.com/v1', extraBody: {} };

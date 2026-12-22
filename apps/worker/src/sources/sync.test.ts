@@ -18,6 +18,7 @@ import {
   syncState,
 } from '@deals/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { closeStale, staleReason } from '../close-stale.ts';
 import { extractCandidate, offerKeyFor } from '../extract.ts';
 import type { Llm } from '../llm.ts';
 import { pruneSnapshots } from '../prune.ts';
@@ -856,6 +857,103 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           rank: 0,
           verified: true,
           merchantUrl: website,
+        });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('closes only selected obsolete proposals with both the switch and a fresh check', async () => {
+    const rollback = new Error('rollback stale');
+    await expect(
+      db.transaction(async (tx) => {
+        const url = 'https://example.com/expired';
+        const deal = dealSchema.parse({
+          plan: { zh: '优惠', en: 'Offer' },
+          billing: 'year',
+          priceAmount: 15,
+          originalAmount: null,
+          currency: 'USD',
+          discountPercent: null,
+          discountAmount: null,
+          code: null,
+          noCode: false,
+          startsOn: null,
+          endsOn: '2020-02-02',
+          startsAt: null,
+          endsAt: null,
+          dateZone: 'Asia/Shanghai',
+          observedLiveOn: null,
+          oneTime: false,
+          existingUsers: false,
+          terms: { zh: '条款', en: 'Terms' },
+          renewal: null,
+          eligibility: null,
+          cardNote: null,
+          merchantUrl: url,
+          sourceUrl: url,
+          verified: false,
+          checkedOn: '2020-01-01',
+        });
+        const id = await fileProposal(tx, {
+          kind: 'create',
+          reason: 'expired',
+          dedupeKey: `${prefix}:stale`,
+          shadowDecision: { action: 'manual_review', summary: 'uncertain', issues: [], score: 70 },
+          payload: {
+            event: prefix,
+            deal,
+            product: {
+              slug: prefix,
+              name: prefix,
+              category: 'developer',
+              website: null,
+              logoPath: null,
+              summary: { zh: '工具', en: 'Tool' },
+            },
+          },
+        });
+        if (!id) throw new Error('missing fixture');
+        const read = async () => (await tx.select().from(proposals).where(eq(proposals.id, id)))[0];
+        const p = await read();
+        if (!p) throw new Error('missing proposal');
+        const cutoff = new Date('2020-02-03T16:00:00Z');
+        expect(staleReason(p, undefined, undefined, new Date(+cutoff - 1))).toBeUndefined();
+        expect(staleReason(p, undefined, undefined, cutoff)).toBe('expired-create');
+        const update = { ...p, kind: 'update' as const, dealId: 123 };
+        expect(staleReason(update, deal, undefined, cutoff)).toBe('expired-update');
+        expect(
+          staleReason(
+            { ...update, changes: [{ field: 'endsOn', before: null, after: deal.endsOn }] },
+            deal,
+            undefined,
+            cutoff,
+          ),
+        ).toBeUndefined();
+        const active = { ...deal, endsOn: null };
+        expect(staleReason(update, active, undefined, cutoff)).toBeUndefined();
+        const flag = { ...update, kind: 'flag' as const, payload: null };
+        const newer = { ...flag, id: id + 1 };
+        expect(staleReason(flag, active, newer, cutoff)).toBe('duplicate-flag');
+        expect(
+          staleReason(flag, active, { ...newer, reason: 'different' }, cutoff),
+        ).toBeUndefined();
+        expect(staleReason(newer, active, flag, cutoff)).toBeUndefined();
+        const c: Ctx = {
+          ...ctx,
+          db: Object.assign(tx, { $client: db.$client }),
+          ids: [id],
+          stats: {},
+        };
+        await expect(closeStale(c)).rejects.toThrow('AUTO_REJECT_ENABLED');
+        await closeStale({ ...c, dryRun: true });
+        expect(await read()).toEqual(p);
+        await closeStale({ ...c, config: loadConfig({ AUTO_REJECT_ENABLED: 'true' }) });
+        expect(await read()).toMatchObject({
+          status: 'rejected',
+          reviewedBy: 'ai',
+          payload: p.payload,
+          shadowDecision: { previousDecision: p.shadowDecision },
         });
         throw rollback;
       }),

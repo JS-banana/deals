@@ -53,6 +53,38 @@ export async function postWebhook(
 }
 
 export const digest: Job = async (ctx) => {
+  const since = sql`now() - interval '24 hours'`;
+  const [counts] = await ctx.db
+    .select({
+      created: sql<number>`count(*) filter (where created_at >= ${since} and kind='create')::int`,
+      published: sql<number>`count(*) filter (where reviewed_at >= ${since} and kind='create' and status='approved')::int`,
+      autoPublished: sql<number>`count(*) filter (where reviewed_at >= ${since} and kind='create' and status='approved' and reviewed_by='ai')::int`,
+      reviewed: sql<number>`count(*) filter (where reviewed_at >= ${since} and kind='create' and (shadow_decision ? 'previousDecision') is not true)::int`,
+      pending: sql<number>`count(*) filter (where status='pending')::int`,
+    })
+    .from(proposals);
+  Object.assign(ctx.stats, counts);
+  if (counts?.reviewed)
+    ctx.stats.approvalPct = Math.round((100 * counts.published) / counts.reviewed);
+  if (counts?.published)
+    ctx.stats.autoSharePct = Math.round((100 * counts.autoPublished) / counts.published);
+  const runs = await ctx.db
+    .select({ stats: pipelineRuns.stats })
+    .from(pipelineRuns)
+    .where(sql`finished_at >= ${since} and job <> 'digest' and stats ? 'llmCalls'`);
+  let usd = 0,
+    unpriced = 0;
+  for (const { stats } of runs) {
+    const costs = Object.entries(stats).filter(
+      ([k]) => k.startsWith('llm:') && k.endsWith(':estimatedUSD'),
+    );
+    for (const [, cost] of costs) usd += Number(cost);
+    unpriced += Number(stats.unpricedCalls ?? (costs.length ? 0 : stats.llmCalls));
+  }
+  if (usd > 0 || !unpriced) ctx.stats.estimatedUSD = Number(usd.toFixed(6));
+  ctx.stats.unpricedCalls = unpriced;
+  if (!unpriced && counts?.published)
+    ctx.stats.estimatedUSDPerPublish = Number((usd / counts.published).toFixed(6));
   const url = process.env.NOTIFY_WEBHOOK_URL;
   if (!url) return;
   const [queue, failed] = await Promise.all([

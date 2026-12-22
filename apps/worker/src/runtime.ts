@@ -95,7 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 export interface JobOptions {
   limit?: number | undefined;
   dryRun: boolean;
-  /** refresh-bundles: explicit pending proposal IDs only. */
+  /** Explicit pending proposal IDs for targeted maintenance. */
   ids?: number[];
   /** translate: also redo English that was not produced by the translation memory. */
   refresh?: boolean | undefined;
