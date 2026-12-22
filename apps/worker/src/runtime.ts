@@ -95,6 +95,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 export interface JobOptions {
   limit?: number | undefined;
   dryRun: boolean;
+  /** refresh-bundles: explicit pending proposal IDs only. */
+  ids?: number[];
   /** translate: also redo English that was not produced by the translation memory. */
   refresh?: boolean | undefined;
   /** translate-eval: sample size. */
@@ -192,7 +194,7 @@ export async function runJob(
 
 /** Store a fetch result under the URL we asked for. Returns the snapshot id (null on a dry run). */
 export async function saveSnapshot(
-  ctx: Ctx,
+  ctx: { dryRun: boolean; db: Pick<Db, 'insert'> },
   url: string,
   page: Page,
   keepText = true,

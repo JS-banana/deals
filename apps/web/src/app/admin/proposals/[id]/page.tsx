@@ -35,7 +35,9 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
   if (!proposal) notFound();
   const current = proposal.dealId ? await getDealWithRefs(proposal.dealId) : null;
 
-  const { kind, payload, changes, evidence } = proposal;
+  const { kind, payload, changes } = proposal;
+  const supplement = proposal.shadowDecision?.supplement;
+  const evidence = supplement?.evidence ?? proposal.evidence;
   const pending = proposal.status === 'pending';
   const title = payload?.product.name ?? current?.product.name ?? `提案 #${id}`;
   const badge = KIND_BADGE[kind];
@@ -160,6 +162,12 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
 
       <section className="space-y-2">
         <h2 className="font-medium">证据（{evidence.length}）</h2>
+        {supplement && (
+          <p className="text-sm text-muted-foreground">
+            原快照 #{proposal.snapshotId} · 补证快照 #{supplement.snapshotId} ·
+            以下为发布审校所用的完整引文
+          </p>
+        )}
         {evidence.length === 0 ? (
           <p className="text-sm text-muted-foreground">没有附带证据。</p>
         ) : (

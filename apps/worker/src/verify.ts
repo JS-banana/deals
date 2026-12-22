@@ -559,10 +559,71 @@ export function hasBenefitEvidence(deal: Deal, evidence: Evidence[]): boolean {
   );
 }
 
+/** Compare the complete list, not a substring, a count alone, or the top tier's MSRP. */
+export function matchesTier(deal: Deal, quote: string) {
+  const summary = deal.benefitSummary?.zh;
+  const match = /^Humble Bundle \| Sale price: USD (\d+(?:\.\d+)?) \| (\d+) items: (\[.*\])$/.exec(
+    quote,
+  );
+  if (!summary || deal.currency !== 'USD' || !match?.[3] || Number(match[1]) !== deal.priceAmount)
+    return false;
+  let items: unknown;
+  try {
+    items = JSON.parse(match[3]);
+  } catch {
+    return false;
+  }
+  if (
+    !Array.isArray(items) ||
+    !items.length ||
+    items.length !== Number(match[2]) ||
+    !items.every((item) => typeof item === 'string' && item.trim())
+  )
+    return false;
+  const offer =
+    /^(?:支付(?:至少)?)?\s*\$(\d+(?:\.\d{1,2})?)\s*[，,]?\s*(?:可?获得|入门档含|包含)\s*(.+)。$/u.exec(
+      summary,
+    );
+  if (!offer?.[2] || Number(offer[1]) !== deal.priceAmount) return false;
+  const content = offer[2];
+  const list = /^(\d+)\s*项(?:内容|素材|学习资源|微缩模型素材)?：(.+)$/.exec(content);
+  const joined = items.join('、');
+  const lastAnd = items.length > 1 ? `${items.slice(0, -1).join('、')} 和 ${items.at(-1)}` : joined;
+  if (list) return Number(list[1]) === items.length && (list[2] === joined || list[2] === lastAnd);
+  return (
+    items.length === 2 && (content === `${lastAnd} 两项内容` || content === `${lastAnd} 两项素材`)
+  );
+}
+
 /** Re-read sensitive values in context, including text omitted by an ellipsis. */
 function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
   const { field } = evidence;
   const quote = fold(evidence.quote);
+  if (
+    deal.offerType === 'bundle' &&
+    /^https:\/\/www\.humblebundle\.com\/(books|software)\/[\w-]+$/.test(evidence.url)
+  ) {
+    // Only the full, verbatim structured record can establish a UTC sale window.
+    if (DATE_FIELDS.includes(field) && quote.startsWith('bundlePage:')) {
+      const window = /^bundlePage: startDate=(\S+) endDate=(\S+)$/.exec(quote);
+      if (!window || !text.includes(quote)) return false;
+      const start = window[1] ?? '';
+      const end = window[2] ?? '';
+      if (!(Date.parse(start) < Date.parse(end)) || !start.endsWith('Z') || !end.endsWith('Z'))
+        return false;
+      const value = deal[field as 'startsOn' | 'endsOn' | 'startsAt' | 'endsAt'];
+      const endpoint = field.startsWith('starts') ? start : end;
+      return (
+        !!value &&
+        (field.endsWith('At')
+          ? Date.parse(value) === Date.parse(endpoint)
+          : value === endpoint.slice(0, 10))
+      );
+    }
+    if (field === 'benefitSummary' && evidence.quote.startsWith('Humble Bundle |')) {
+      return text.includes(quote) && matchesTier(deal, evidence.quote);
+    }
+  }
   if (!supports(field, deal, quote)) return false;
   const date = DATE_FIELDS.includes(field);
   const price = field === 'priceAmount' || field === 'originalAmount';
