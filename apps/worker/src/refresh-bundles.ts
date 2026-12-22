@@ -1,16 +1,23 @@
 import { isDeepStrictEqual } from 'node:util';
-import { calendarDay, dealState } from '@deals/core';
+import { calendarDay, currentEvent, dealSchema, dealState, eventPhase } from '@deals/core';
 import {
   and,
   approveProposal,
+  deals,
   type Evidence,
   eq,
   fileProposal,
   inArray,
+  listDeals,
+  listEvents,
+  or,
+  products,
   proposals,
   rejectProposal,
+  toDeal,
 } from '@deals/db';
 import { auditProposal, decideProposal, shouldExecute } from './audit.ts';
+import { seasonalOffer } from './extract.ts';
 import type { Page } from './fetcher.ts';
 import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import { type Job, saveSnapshot, today } from './runtime.ts';
@@ -19,6 +26,7 @@ import { bump, errorMessage, sha256 } from './util.ts';
 import { matchesTier, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
 
 const unconfirmed = '商家域名尚未经独立确认';
+const lizhi = /^https:\/\/lizhi\.shop\/products\/[\w-]+$/;
 const official = /^https:\/\/www\.humblebundle\.com\/(?:books|software)\/[\w-]+$/;
 
 // A date-only extension cannot authorize changing the plan, price or any other term.
@@ -45,13 +53,74 @@ function supplementDeadline(p: typeof proposals.$inferSelect, page: Page, now: D
     page.status !== 200 ||
     url !== p.sourceRef ||
     url !== auditInputs.merchantUrl ||
-    !oneTimePrice ||
-    !text.split('\n').includes(oneTimePrice) ||
     dates.length !== 1 ||
     end?.field !== 'endsOn' ||
     typeof end.before !== 'string'
   )
     return;
+  if (
+    url === 'https://xcloud.host/vps-hosting/' &&
+    page.prepaid &&
+    text.split('\n').includes(page.prepaid)
+  ) {
+    const d = payload.deal;
+    const sale =
+      /Premium NVMe at holiday prices on new servers until (\d{1,2}) Dec (20\d\d)\. Checkout shows what each server renews at\./.exec(
+        text,
+      );
+    const term =
+      /data-reg=def \$(\d+\.\d{2})\/mo \$(\d+\.\d{2}) per 24 mo \| data-reg=sg \$(\d+\.\d{2})\/mo \$(\d+\.\d{2}) per 24 mo$/.exec(
+        page.prepaid,
+      );
+    const check = changes.find((c) => c.field === 'checkedOn');
+    if (
+      !sale ||
+      !term ||
+      !check ||
+      !d.endsOn ||
+      d.endsAt ||
+      end.after !== d.endsOn ||
+      d.merchantUrl !== url ||
+      d.currency !== 'USD' ||
+      d.priceAmount !== Number(term[2]) ||
+      d.billing !== 'other' ||
+      d.plan.zh !== 'Premium NVMe 6 GB · 24 个月预付' ||
+      !d.terms.zh.includes(`US$${term[1]}`) ||
+      text.split('\n').some((l) => l.length <= 240 && statesOfferEnded(l))
+    )
+      return;
+    const endsOn = `${sale[2]}-12-${sale[1]?.padStart(2, '0')}`;
+    if (
+      endsOn <= d.endsOn ||
+      endsOn < today() ||
+      endsOn > calendarDay(new Date(now.getTime() + 90 * 86400000))
+    )
+      return;
+    const terms = {
+      zh: `限新购 Premium NVMe 6 GB。华盛顿特区节点须预付 24 个月 US$${term[2]}，月均 US$${term[1]}。新加坡节点同期预付 US$${term[4]}，月均 US$${term[3]}。`,
+      en: '',
+    };
+    const deal = dealSchema.parse({ ...d, terms, endsOn, checkedOn: today() });
+    const evidence = ['endsOn', 'eligibility', 'renewal'].map((field) => ({
+      field,
+      quote: sale[0],
+      url,
+    }));
+    for (const field of ['terms', 'priceAmount'])
+      evidence.push({ field, quote: page.prepaid, url });
+    return {
+      payload: { ...payload, deal },
+      evidence,
+      changes: [
+        { ...end, after: endsOn },
+        { ...check, after: deal.checkedOn },
+        { field: 'terms', before: d.terms, after: terms },
+      ],
+      confidence,
+      auditInputs,
+    };
+  }
+  if (!oneTimePrice || !text.split('\n').includes(oneTimePrice)) return;
   const { deal } = payload;
   if (
     deal.merchantUrl !== url ||
@@ -79,6 +148,111 @@ function supplementDeadline(p: typeof proposals.$inferSelect, page: Page, now: D
     .find((line) => /^Pay once, free updates, no renewal[.!]?$/i.test(line));
   if (deal.renewal && renewal) evidence.push({ field: 'renewal', quote: renewal, url });
   return { payload, evidence, changes, confidence, auditInputs };
+}
+
+// Stock, price and variant must come from a single fetched SKU. A historical
+// lead selects the variant, but is never evidence for its current price.
+function supplementLizhi(p: typeof proposals.$inferSelect, page: Page, now: Date) {
+  const { payload, auditInputs, confidence } = p;
+  const { url, text, lizhi: shop } = page;
+  if (
+    !payload ||
+    !shop ||
+    !auditInputs ||
+    confidence === null ||
+    !p.snapshotId ||
+    p.reviewNote ||
+    p.dealId !== null ||
+    p.changes.length ||
+    p.shadowDecision?.action !== 'manual_review' ||
+    auditInputs.sourceTrust ||
+    auditInputs.dropped ||
+    !auditInputs.notes.includes(unconfirmed) ||
+    new Set(auditInputs.notes).size !== auditInputs.notes.length ||
+    auditInputs.notes.some((n) => n !== unconfirmed && n !== '商家未明确标识该方案') ||
+    !lizhi.test(url) ||
+    page.error ||
+    page.status !== 200 ||
+    url !== p.sourceRef ||
+    url !== auditInputs.merchantUrl
+  )
+    return;
+  const { product, deal } = payload;
+  const name = product.name.replace(/ for Mac$/, '');
+  if (
+    deal.merchantUrl !== url ||
+    deal.sourceUrl !== url ||
+    !page.title?.startsWith(`${name} - `) ||
+    deal.currency !== 'CNY' ||
+    !deal.endsAt ||
+    !deal.endsOn ||
+    dealState(deal, now) === 'ended' ||
+    dealState(deal, now) === 'upcoming' ||
+    /已售罄|已下架|拼车|共享账号/.test(text) ||
+    text.split('\n').some((l) => l.length <= 240 && statesOfferEnded(l))
+  )
+    return;
+  const limit = `限购 ${shop.limit} 件`;
+  if (
+    !deal.terms.zh.includes(limit) ||
+    !deal.eligibility?.zh.includes(limit) ||
+    !text.includes(limit) ||
+    [...text.matchAll(/限购\s*(\d+)\s*件/g)].some((m) => Number(m[1]) !== shop.limit)
+  )
+    return;
+  const spec = /可选规格『([^』]+)』/
+    .exec(auditInputs.upstreamText)?.[1]
+    ?.replace(/（\d+ 台）$/, '');
+  if (
+    !spec?.split('/').every((part) => {
+      const token = part.replace(/^版本 /, '');
+      const start = deal.plan.zh.indexOf(token);
+      return start >= 0 && (!/^\d/.test(token) || !/\d/.test(deal.plan.zh[start - 1] ?? ''));
+    })
+  )
+    return;
+  const rows = shop.prices
+    .split('\n')
+    .slice(1)
+    .map((line) => /^SKU \d+ (.+?)：(.+)$/.exec(line))
+    .filter((row) => row?.[1]?.replaceAll(' / ', '/') === spec);
+  const sku = rows[0];
+  const amounts =
+    /^售价 CNY ([\d.]+)，原价 CNY ([\d.]+) \(is_selling=true, sku_store_num=(?:-1|[1-9]\d*)\)$/.exec(
+      sku?.[2] ?? '',
+    );
+  if (
+    rows.length !== 1 ||
+    !sku ||
+    !amounts ||
+    Number(amounts[1]) !== deal.priceAmount ||
+    Number(amounts[2]) !== deal.originalAmount ||
+    !text.includes(sku[0]) ||
+    !text.includes(shop.deadline)
+  )
+    return;
+  const evidence = p.evidence.filter(
+    (e) =>
+      !['priceAmount', 'originalAmount', 'endsOn', 'endsAt', 'dateZone', 'merchantPlan'].includes(
+        e.field,
+      ),
+  );
+  for (const field of ['priceAmount', 'originalAmount', 'merchantPlan'])
+    evidence.push({ field, quote: sku[0], url });
+  for (const field of ['endsOn', 'endsAt', 'dateZone'])
+    evidence.push({ field, quote: shop.deadline, url });
+  // A legacy marketplace homepage is not the publisher website.
+  const clean =
+    product.website === 'https://lizhi.shop'
+      ? { ...payload, product: { ...product, website: null } }
+      : payload;
+  return {
+    payload: clean,
+    changes: p.changes,
+    evidence,
+    confidence: Math.min(1, Math.round((confidence + 0.15 * auditInputs.notes.length) * 100) / 100),
+    auditInputs: { ...auditInputs, notes: [] },
+  };
 }
 
 /** Keep offer identity, price, tier and campaign fixed for both review modes. */
@@ -222,11 +396,13 @@ export const refreshBundles: Job = async (ctx) => {
   if (!ctx.ids?.length) throw new Error('explicit proposal IDs required');
   const revise = ctx.job === 'revise-pending';
   const deadline = ctx.job === 'refresh-deadlines';
+  const renew = ctx.job === 'refresh-renewals';
   const kind = deadline ? 'update' : 'create';
-  if (revise && !ctx.dryRun && (!ctx.config.auto.create || !ctx.config.auto.reject))
-    throw new Error(
-      'revise-pending requires AUTO_APPROVE_CREATE=true and AUTO_REJECT_ENABLED=true',
-    );
+  const published = renew ? await listDeals(ctx.db) : [];
+  const events = renew ? await listEvents(ctx.db) : [];
+  const season = currentEvent(events, new Date());
+  if ((renew || revise) && !ctx.dryRun && (!ctx.config.auto.create || !ctx.config.auto.reject))
+    throw new Error(`${ctx.job} requires AUTO_APPROVE_CREATE=true and AUTO_REJECT_ENABLED=true`);
   const rows = await ctx.db
     .select()
     .from(proposals)
@@ -234,27 +410,67 @@ export const refreshBundles: Job = async (ctx) => {
       and(
         inArray(proposals.id, ctx.ids),
         eq(proposals.status, 'pending'),
-        eq(proposals.kind, kind),
+        eq(proposals.kind, renew ? 'update' : kind),
       ),
     );
   ctx.stats.selected = rows.length;
   for (const p of rows) {
     ctx.signal.throwIfAborted();
     try {
+      const old = published.find((d) => d.id === p.dealId);
+      if (
+        renew &&
+        (!season ||
+          !old ||
+          !p.payload ||
+          p.reviewNote ||
+          !p.snapshotId ||
+          !p.auditInputs ||
+          p.payload.event !== old.event.slug ||
+          !p.payload.deal.endsOn ||
+          !old.endsOn ||
+          p.payload.deal.endsOn <= old.endsOn ||
+          dealState(p.payload.deal, new Date()) === 'ended' ||
+          p.shadowDecision?.action !== 'manual_review' ||
+          p.payload.product.slug !== old.product.slug ||
+          old.merchantUrl !== p.payload.deal.merchantUrl ||
+          old.offerKey !== p.payload.deal.offerKey ||
+          !p.changes.some(
+            (c) =>
+              c.field === 'endsOn' && c.before === old.endsOn && c.after === p.payload?.deal.endsOn,
+          ) ||
+          !events.some((e) => e.id === old.event.id && eventPhase(e, new Date()) === 'ended') ||
+          dealState(old, new Date()) !== 'ended' ||
+          published.some(
+            (d) =>
+              (d.product.id === old.product.id || d.merchantUrl === old.merchantUrl) &&
+              (d.event.id === season.id || dealState(d, new Date()) !== 'ended'),
+          ))
+      ) {
+        ctx.log(`#${p.id}: not eligible or already covered`);
+        bump(ctx.stats, 'unsupported');
+        continue;
+      }
       const url = p.payload?.deal.merchantUrl;
       if (
         !url ||
         (!deadline &&
+          !renew &&
           !official.test(url) &&
-          !(revise && p.payload && isProgramPage(url, p.payload.product.name)))
+          !(revise && p.payload && (lizhi.test(url) || isProgramPage(url, p.payload.product.name))))
       ) {
         bump(ctx.stats, 'unsupported');
         continue;
       }
       let page = await ctx.fetcher.page(url);
-      const candidate = deadline
-        ? supplementDeadline(p, page, new Date())
-        : prepare(p, page, new Date(), revise);
+      const candidate =
+        renew && old && season
+          ? await seasonalOffer(ctx, old, season.slug, page)
+          : deadline
+            ? supplementDeadline(p, page, new Date())
+            : revise && lizhi.test(url)
+              ? supplementLizhi(p, page, new Date())
+              : prepare(p, page, new Date(), revise);
       if (!candidate) {
         ctx.log(
           `#${p.id}: not eligible for automatic supplementation (${page.error ?? 'check merchant, tier and dates'})`,
@@ -262,6 +478,8 @@ export const refreshBundles: Job = async (ctx) => {
         bump(ctx.stats, 'unmatched');
         continue;
       }
+      if (renew || (deadline && !isDeepStrictEqual(candidate.payload, p.payload)))
+        ctx.log(`#${p.id}: ${JSON.stringify(candidate.payload.deal)}`);
       const gaps = missingMerchantEvidence(
         candidate.payload.deal,
         candidate.changes,
@@ -303,7 +521,12 @@ export const refreshBundles: Job = async (ctx) => {
         page = { ...page, text, hash: sha256(text) };
       }
       const revised = !isDeepStrictEqual(candidate.payload, p.payload);
-      if (revised) ctx.log(`#${p.id}: ${candidate.payload.deal.benefitSummary?.zh}`);
+      if (!renew && revised)
+        ctx.log(
+          `#${p.id}: ${candidate.payload.deal.benefitSummary?.zh ?? candidate.payload.product.name}`,
+        );
+      if (revised && deadline && !ctx.dryRun && !ctx.config.auto.reject)
+        throw new Error('revised update requires AUTO_REJECT_ENABLED=true');
       const audit = await auditProposal(ctx, candidate, page.text);
       const decision = decideProposal(candidate, page.text, audit, ctx.config.auto);
       ctx.log(
@@ -329,16 +552,41 @@ export const refreshBundles: Job = async (ctx) => {
           ['ended', 'upcoming'].includes(dealState(candidate.payload.deal, new Date()))
         )
           throw new Error('proposal changed or expired');
-        const snapshotId = await saveSnapshot({ ...ctx, db: tx }, url, page);
+        if (renew && old && season) {
+          await tx.select().from(products).where(eq(products.id, old.product.id)).for('update');
+          const [target] = await tx.select().from(deals).where(eq(deals.id, old.id)).for('update');
+          const [exists] = await tx
+            .select({ id: deals.id })
+            .from(deals)
+            .where(
+              and(
+                or(eq(deals.productId, old.product.id), eq(deals.merchantUrl, old.merchantUrl)),
+                eq(deals.eventId, season.id),
+              ),
+            );
+          if (
+            target?.status !== 'published' ||
+            target.productId !== old.product.id ||
+            target.eventId !== old.event.id ||
+            !isDeepStrictEqual(toDeal(target), dealSchema.parse(old)) ||
+            exists ||
+            eventPhase(season, new Date()) !== 'live'
+          )
+            throw new Error('renewal changed or already covered');
+        }
+        const snapshotId = await saveSnapshot({ ...ctx, db: tx }, page.url, page);
         if (!snapshotId) throw new Error('missing refreshed snapshot');
         if (revised) {
           // AI approval must always publish the exact payload filed for independent review.
           const replacement = await fileProposal(tx, {
             ...candidate,
-            kind: 'create',
-            sourceRef: url,
+            kind,
+            ...(deadline ? { dealId: p.dealId } : {}),
+            sourceRef: page.url,
             snapshotId,
-            dedupeKey: `revision:${p.id}`,
+            dedupeKey: renew
+              ? `create:${candidate.payload.event}:${candidate.payload.product.slug}:${candidate.payload.deal.offerKey}`
+              : `revision:${p.id}`,
             reason: `商家补证修订原提案 #${p.id}`,
             shadowDecision: decision,
           });

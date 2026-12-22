@@ -13,8 +13,9 @@ import {
 } from '@deals/core';
 import { type Evidence, eq, proposals } from '@deals/db';
 import { z } from 'zod';
+import type { Page } from './fetcher.ts';
 import { zodParse } from './llm.ts';
-import { extractSystem, extractUser } from './prompts.ts';
+import { EXTRACT_SYSTEM, extractSystem, extractUser, SEASONAL_INSTRUCTION } from './prompts.ts';
 import { reviewProposal } from './review-proposal.ts';
 import type { Ctx } from './runtime.ts';
 import { saveSnapshot, today } from './runtime.ts';
@@ -34,6 +35,7 @@ import {
   dropRateAcceptable,
   missingMerchantEvidence,
   pickEvent,
+  statesOfferEnded,
   stripUnverified,
   verifyEvidence,
 } from './verify.ts';
@@ -409,4 +411,123 @@ export async function extractCandidate(
     page.text,
   );
   return { status: 'proposal', filed };
+}
+
+// An old update is only a pointer to the product. Re-extract the current
+// campaign from the merchant alone, never carry over a past code or card note.
+export async function seasonalOffer(ctx: Ctx, old: DealView, event: string, page: Page) {
+  const { url, text } = page;
+  const host = hostOf(url);
+  const apple = /^https:\/\/apps\.apple\.com\/app\/[^/]+\/(id\d+)$/.exec(old.merchantUrl);
+  if (
+    page.error ||
+    page.status !== 200 ||
+    !host ||
+    (apple
+      ? url !== old.merchantUrl.replace('/app/', '/us/app/')
+      : isSharedHost(host) ||
+        !old.product.website ||
+        host !== hostOf(old.product.website) ||
+        url.split('#')[0] !== old.merchantUrl.split('#')[0])
+  )
+    return;
+  const day = today();
+  const result = await ctx.extractLlm.json({
+    system: EXTRACT_SYSTEM,
+    user: JSON.stringify({
+      today: day,
+      instruction: SEASONAL_INSTRUCTION,
+      product: old.product.name,
+      plan: old.plan.zh,
+      billing: old.billing,
+      PAGE: { url, text: text.slice(0, 40000) },
+    }),
+    parse: zodParse(extractionSchema),
+  });
+  const draft = result.deal;
+  if (
+    result.skip ||
+    !draft ||
+    !['discount', 'lifetime'].includes(draft.offerType) ||
+    !draft.endsOn ||
+    draft.billing !== old.billing ||
+    !old.endsOn ||
+    draft.endsOn <= old.endsOn ||
+    draft.endsOn > calendarDay(new Date(Date.now() + 90 * 86400000))
+  )
+    return;
+  const plan = old.plan.zh.split(/[ ·]/)[0];
+  if (plan && /^[A-Za-z]+$/.test(plan) && !draft.plan.zh.split(/[ ·]/).includes(plan)) {
+    ctx.log(`#${old.id} unmatched edition`);
+    return;
+  }
+  const deal = dealSchema.parse({
+    ...draft,
+    benefitSummary: null,
+    observedLiveOn: draft.observedLiveOn ? day : null,
+    checkedOn: day,
+    merchantUrl: url,
+    sourceUrl: url,
+    verified: false,
+  });
+  if (
+    ['ended', 'upcoming'].includes(dealState(deal, new Date())) ||
+    checkDates(deal, new Date(), day).notes.length ||
+    stripUnverified(deal, text).notes.length ||
+    text.split('\n').some((l) => l.length <= 240 && statesOfferEnded(l))
+  )
+    return;
+  const label = draft.merchantPlan ?? '';
+  if (label && !text.toLowerCase().includes(label.toLowerCase())) {
+    ctx.log(`#${old.id} missing merchant plan`);
+    return;
+  }
+  deal.offerKey = offerKeyFor(deal, label);
+  const { kept, dropped } = verifyEvidence(result.evidence, [page]);
+  if (dropped || !kept.length) {
+    ctx.log(`#${old.id} merchant quotes rejected: ${dropped}`);
+    return;
+  }
+  if (
+    url === 'https://claudekit.app/pricing' &&
+    !deal.code &&
+    deal.billing === 'first_year' &&
+    deal.priceAmount
+  ) {
+    const automatic = `Choose annual in the ClaudeKit extension and $${deal.priceAmount} is applied at checkout.`;
+    if (text.includes(automatic)) {
+      deal.noCode = true;
+      kept.push({ field: 'noCode', url, quote: automatic });
+    }
+  }
+  for (const quote of text.split('\n')) {
+    if (quote.length > 600) continue;
+    if (
+      ['https://etona.app/', 'https://claudekit.app/pricing'].includes(url) &&
+      /^(?:Etona Pro|Launch offer through|Your first year of Pro annual)/.test(quote)
+    ) {
+      const clause = quote.match(
+        /(?:Etona Pro’s first year is|Your first year of Pro annual for) \$[\d.]+(?: \(\$[\d.]+\/month\))? instead of \$\d+(?:\.\d{2})?(?![\d.,])/,
+      )?.[0];
+      if (clause)
+        for (const field of ['priceAmount', 'originalAmount'])
+          kept.push({ field, url, quote: clause });
+    }
+    if (quote.startsWith('Holiday price · ends ') && deal.endsAt)
+      for (const field of ['endsAt', 'endsOn', 'dateZone']) kept.push({ field, url, quote });
+  }
+  const pair = text.match(
+    /(?:^|(?<=\n))\d{1,2}% OFF\nChristmas Offer\nEnds [^\n]+\nWins Single\n[^\n]+\nWins Pro\n\$[\d.]+ \$[\d.]+/,
+  )?.[0];
+  if (pair && url === 'https://wins.cool/' && plan === 'Pro')
+    for (const field of ['priceAmount', 'originalAmount']) kept.push({ field, url, quote: pair });
+  const listing = text.match(/\nNote\nnotes & widget\n\$\d+\.\d{2}\nShare\n/)?.[0];
+  if (apple && listing) kept.push({ field: 'priceAmount', url, quote: listing.trim() });
+  return {
+    payload: { product: productSchema.parse(old.product), event, deal },
+    changes: [],
+    evidence: kept,
+    confidence: result.confidence,
+    auditInputs: { merchantUrl: url, upstreamText: '', dropped, notes: [] },
+  };
 }

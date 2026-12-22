@@ -119,6 +119,9 @@ ${FIELD_RULES.replace('as shown on the page', 'as shown on PAGE or, if omitted t
 ${STYLE_GUIDE}`;
 }
 
+export const SEASONAL_INSTRUCTION = `Find the current seasonal offer for the given paid edition and billing term. PAGE is the only evidence. Do not switch tiers or substitute a trial. Keep the exact edition name in plan, current code, conditions and end date.
+Quote the complete first-year price comparison or adjacent plan, discount and price pair. For an App Store offer include the title with the listed price. Do not compute an unstated final amount. A deadline alone does not establish observedLiveOn.`;
+
 export const RECHECK_SYSTEM = `You re-check a published digital offer for "好价清单 / Deal Index" against the merchant's current page. You only maintain the volatile fields; everything else is left alone. Report a change only when the PAGE clearly shows it.
 Keep bundle tiers separate. A redemption or access deadline is not a sale deadline. Do not infer expiry from a zeroed script timer alone.
 

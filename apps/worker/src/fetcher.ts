@@ -8,6 +8,7 @@ import {
   lizhiPrices,
   lizhiProduct,
   tierQuote,
+  xcloudTerm,
 } from './storefront.ts';
 import { createLimiter, errorMessage, sha256, sleep } from './util.ts';
 
@@ -30,7 +31,9 @@ export interface Icon {
 }
 
 export interface Page {
+  lizhi?: { prices: string; limit: number; deadline: string } | undefined;
   tier?: BundleTier | undefined;
+  prepaid?: string | undefined;
   oneTimePrice?: string | undefined;
   /** Final URL after redirects. */
   url: string;
@@ -64,7 +67,10 @@ export function extractPage(
   bodyChars: number;
   icons: Icon[];
   lizhiId?: string;
+  lizhiLimit?: number;
+  lizhiDeadline?: string;
   tier?: BundleTier | undefined;
+  prepaid?: string | undefined;
   oneTimePrice?: string | undefined;
 } {
   const $ = load(html);
@@ -96,7 +102,8 @@ export function extractPage(
 
   const url = new URL(baseUrl);
   const saleWindow = humbleWindow($, url);
-  const { id, deadline } = lizhiProduct($, url);
+  const { id, deadline, limit } = lizhiProduct($, url);
+  const prepaid = xcloudTerm($, url);
   $('script,style,noscript,svg,template,iframe,canvas,[hidden]').remove();
   const body = $('body');
   // A price may repeat in a headline and checkout panel. Require the same pair
@@ -165,12 +172,25 @@ export function extractPage(
     saleWindow?.window,
     tier && tierQuote(tier),
     deadline,
+    prepaid,
+    limit && `购买数量控件：maxGoodsNum=${limit}`,
     oneTimePrice,
   ]
     .filter(Boolean)
     .join('\n');
   const text = normalizeText(`${head}\n${bodyText}`).slice(0, MAX_TEXT_CHARS);
-  return { title, text, bodyChars: bodyText.length, icons, lizhiId: id, tier, oneTimePrice };
+  return {
+    title,
+    text,
+    bodyChars: bodyText.length,
+    icons,
+    prepaid,
+    lizhiId: id,
+    lizhiLimit: limit,
+    lizhiDeadline: deadline,
+    tier,
+    oneTimePrice,
+  };
 }
 
 // Special-use, multicast and reserved networks from the IANA address registries.
@@ -386,13 +406,18 @@ export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs 
     }
     const parsed = extractPage(html, res.url);
     const empty = parsed.bodyChars < MIN_TEXT_CHARS;
+    let lizhi: Page['lizhi'];
     if (!empty && parsed.lizhiId) {
       const prices = await lizhiPrices(raw, parsed.lizhiId, signal);
+      if (prices && parsed.lizhiLimit && parsed.lizhiDeadline)
+        lizhi = { prices, limit: parsed.lizhiLimit, deadline: parsed.lizhiDeadline };
       if (prices) parsed.text = `${prices}\n${parsed.text}`.slice(0, MAX_TEXT_CHARS);
     }
     return {
       url: res.url,
       status: res.status,
+      lizhi,
+      prepaid: parsed.prepaid,
       tier: parsed.tier,
       oneTimePrice: parsed.oneTimePrice,
       title: parsed.title,

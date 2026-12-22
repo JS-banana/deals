@@ -41,6 +41,47 @@ Line one<br>Line two
 describe('extractPage', () => {
   const page = extractPage(HTML, 'https://acme.test/pricing');
 
+  it('separates only hidden and overwritten Lizhi templates from actual buying limits', () => {
+    const url = 'https://lizhi.shop/products/tool';
+    const tip =
+      '<div class="stepper-popup-txt" x-show="addTipsShow">本商品促销期间限购 2 件，<br>超量按原价结算。</div>';
+    const body = `<input id="goods_id" type="hidden" value="123"><span class="pbn-r" x-data="alpine_countdown(1798214399,99,false)"></span>
+      <script>let order_page = "1"; const stock = {maxGoodsNum: 2,}; $('#pro_count').text(pro_limit_buy);</script>
+      ${tip}${tip}<div id="proAlert" class="d-none">限购 <strong id="pro_count">3</strong> 件</div>
+      <div x-show="isSoldOut" style="display: none;">已售罄</div>`;
+    const clean = extractPage(body, url);
+    expect(clean.lizhiLimit).toBe(2);
+    expect(clean.text).not.toMatch(/已售罄|限购 3 件/);
+    expect(extractPage(`${body}<div>已售罄</div>`, url).text).toContain('已售罄');
+    for (const changed of [
+      body.replace('maxGoodsNum: 2', 'maxGoodsNum: 1'),
+      body.replace('限购 2', '限购 4'),
+    ]) {
+      const page = extractPage(changed, url);
+      expect(page.lizhiLimit).toBeUndefined();
+      expect(page.text).toContain('限购 3 件');
+    }
+    expect(extractPage(body, 'https://example.com/products/tool').text).toContain('已售罄');
+  });
+
+  it('binds prepaid amounts to the selected region, RAM, and term and rejects ambiguous rows', () => {
+    const url = 'https://xcloud.host/vps-hosting/';
+    const html = `<span data-region-label>Washington DC</span><div hidden><span data-city="Washington DC" aria-selected="true"></span><span data-city="Singapore" data-flag="sg"></span></div>
+      <table><tr><td>6 GB</td><td><span class="srv__price" data-t="24" data-reg="def">$24.99$11.25/mo$270.00 per 24 mo</span>
+      <span class="srv__price" data-t="24" data-reg="sg">$26.99$12.99/mo$311.76 per 24 mo</span></td><td>Get started: Premium NVMe 6 GB</td></tr></table>`;
+    expect(extractPage(html, url).prepaid).toContain(
+      'data-reg=def $11.25/mo $270.00 per 24 mo | data-reg=sg $12.99/mo $311.76 per 24 mo',
+    );
+    for (const changed of [
+      html.replace('270.00', '271.00'),
+      html.replace('6 GB', '16 GB'),
+      html.replace('data-t="24"', 'data-t="12"'),
+      html.replace('Washington DC', 'Singapore'),
+      html.replace('data-reg="sg"', 'data-reg="def"'),
+    ])
+      expect(extractPage(changed, url).prepaid).toBeUndefined();
+  });
+
   it('keeps headings, prices, list items and table rows on separate lines', () => {
     expect(page.title).toBe('Acme Pricing');
     expect(page.text).toContain('Acme Pricing\nFast tool for teams\n');

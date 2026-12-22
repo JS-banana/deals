@@ -98,6 +98,63 @@ const decide = (result: AuditResult | null, item = candidate, text = page) =>
   decideProposal(item, text, result, policy);
 
 describe('merchant field evidence', () => {
+  it('binds Lizhi UTC countdown, local calendar date and display zone to one instant', () => {
+    const url = 'https://lizhi.shop/products/tool';
+    const quote = '活动倒计时截止：2026-12-25T15:59:59.000Z (Unix 1798214399)';
+    const fields = ['endsOn', 'endsAt', 'dateZone'];
+    const deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      endsAt: '2026-12-25T23:59:59+08:00',
+      endsOn: '2026-12-25',
+      dateZone: 'Asia/Shanghai',
+    };
+    const missing = (d: Deal, q: string) =>
+      missingMerchantEvidence(
+        d,
+        [],
+        fields.map((field) => ({ url, field, quote: q })),
+        { url, text: q },
+      ).filter((f) => fields.includes(f));
+    expect(missing(deal, quote)).toEqual([]);
+    expect(missing(deal, quote.replace('1798214399', '1798214398'))).toHaveLength(3);
+    expect(missing({ ...deal, endsOn: '2026-12-26' }, quote)).toHaveLength(3);
+    expect(missing({ ...deal, dateZone: 'UTC' }, quote)).toHaveLength(3);
+  });
+
+  it('checks the requested Wins tier and Etona first-year price in context', () => {
+    const wins =
+      '40% OFF\nChristmas Offer\nEnds December 31, 2026\nWins Single\n$19.99 $11.99\nWins Pro\n$39.99 $23.99';
+    const fields = ['priceAmount', 'originalAmount'];
+    const gaps = (d: Deal, q: string) =>
+      missingMerchantEvidence(
+        d,
+        [],
+        fields.map((field) => ({ url: d.merchantUrl, field, quote: q })),
+        { url: d.merchantUrl, text: q },
+      ).filter((f) => fields.includes(f));
+    const deal = {
+      ...candidate.payload.deal,
+      merchantUrl: 'https://wins.cool/',
+      plan: { zh: 'Pro 买断', en: '' },
+      discountPercent: 40,
+      priceAmount: 23.99,
+      originalAmount: 39.99,
+    };
+    expect(gaps(deal, wins)).toEqual([]);
+    expect(gaps({ ...deal, priceAmount: 11.99, originalAmount: 19.99 }, wins)).toHaveLength(2);
+    const first: Deal = {
+      ...deal,
+      merchantUrl: 'https://etona.app/',
+      billing: 'first_year',
+      priceAmount: 29.99,
+      originalAmount: 49.99,
+    };
+    const q = 'Etona Pro’s first year is $29.99 instead of $49.99';
+    expect(gaps(first, q)).toEqual([]);
+    expect(gaps({ ...first, priceAmount: 19.99 }, q)).toHaveLength(2);
+  });
+
   it('requires a matching official student plan, duration, discount and exclusions', () => {
     const offer = '6 months of Tower Pro, free';
     const text = [
