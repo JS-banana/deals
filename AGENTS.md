@@ -18,7 +18,7 @@
 1. Worker 的每一跳商家访问都绑定已校验公网地址，独立审校、字段核验和影子回放适用于所有来源。
 2. 后台入口与 Server Actions 分别鉴权。公开读缓存 60 秒，后台写入刷新标签。清理快照必须保留最新和已引用的证据。
 3. 公开产品页兼容旧链接，并通过 `?offer=<id>` 指向具体报价；搜索、收藏、对比、双语和分享需保持所选报价。
-4. 数据库按 `(productId, eventId, offerKey)` 区分优惠。来源先进入 `raw_signals`，主 GitHub 黑五清单以 `curated: true` 跳过模型初筛。其他来源经初筛后按商家档位等报价事实去重。通过 `review-pending` 重审既有证据；按指定 ID 补采 Humble Bundle 入门档用 `refresh-bundles`（先试跑、保留原快照及补证快照）。按 ID 修订完整入门档清单和已支持的试用资格用 `revise-pending`，先试跑，新稿通过审批才在同一事务内关闭旧稿。`recheck` 跟进仍未结束的季节专题中报价已全部结束的精选产品（`rank <= 50`）。AI 新报价继承同产品同活动已发布报价的最低精选排名（`rank < 1000`）。操作命令见 [数据管线](docs/pipeline.md)。
+4. 数据库按 `(productId, eventId, offerKey)` 区分优惠。来源先进入 `raw_signals`，主 GitHub 黑五清单以 `curated: true` 跳过模型初筛。其他来源经初筛后按商家档位等报价事实去重。通过 `review-pending` 重审既有证据；按指定 ID 补采 Humble Bundle 入门档用 `refresh-bundles`（先试跑、保留原快照及补证快照）。按 ID 核对教育、创业计划和修订入门档清单用 `revise-pending`，先试跑。原稿未变时留存补证，发生修订时新稿通过审批才在同一事务内关闭旧稿。`recheck` 跟进仍未结束的季节专题中报价已全部结束的精选产品（`rank <= 50`）。AI 新报价继承同产品同活动已发布报价的最低精选排名（`rank < 1000`）。操作命令见 [数据管线](docs/pipeline.md)。
 
 ## 核心工程红线
 
