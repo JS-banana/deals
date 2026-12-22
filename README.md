@@ -4,7 +4,7 @@
 
 # Deal Index · 好价清单
 
-Browse Black Friday, Cyber Monday, and year-round software deals. See what you pay up front, what renewal costs, and whether existing customers qualify.
+Compare deals on digital products and services, from software and cloud credits to courses, ebooks and creative assets. Check the price, what’s included and who qualifies.
 
 [Browse deals](https://deals.laifuyou.com) · [RSS feed](https://deals.laifuyou.com/feed.xml) · [中文 README](README.zh.md)
 
@@ -17,7 +17,7 @@ Browse Black Friday, Cyber Monday, and year-round software deals. See what you p
 
 ## Features
 
-- **Fast search and focused filters**: Jump straight to any app via the hero search bar or `⌘K`, and narrow listings by category, sale status, lifetime option, or existing-customer eligibility.
+- **Fast search and focused filters**: Find a product or service via the hero search bar or `⌘K`, and narrow listings by category, sale status, lifetime option, or existing-customer eligibility.
 - **Clear quotes and side-by-side comparison**: Prices stay in the merchant’s original currency and billing period, with one-click coupon copying. Select 2–3 deals to compare renewals and terms side by side, and inspect price history where tracked.
 - **Account-free bookmarks and community feedback**: Saved deals stay locally in your browser with no sign-in required. Visitors can vote on whether an offer still works or submit new deal tips from the footer.
 - **Bilingual and feed-ready**: Ships in English and Chinese, with light/dark themes and RSS feeds.

@@ -2,11 +2,11 @@
   "meta": {
     "siteName": "Deal Index",
     "home": "Deal Index home",
-    "title": "Deal Index · Software deals and coupon codes",
-    "description": "Curated software and SaaS deals, coupon codes, lifetime licenses and seasonal sales: real prices, renewal terms and deadlines spelled out.",
+    "title": "Deal Index · Digital product and service deals",
+    "description": "Compare deals on software, AI and cloud services, courses, ebooks and creative assets. Check prices, licensing, renewals and deadlines.",
     "brandSub": "",
-    "seasonTitle": "{event} Software Deals",
-    "keywords": "software deals,SaaS deals,coupon codes,discount codes,lifetime deals,Mac app deals,developer tool deals"
+    "seasonTitle": "{event} Digital Deals",
+    "keywords": "software deals,SaaS deals,AI tools,cloud credits,course discounts,ebook bundles,creative assets,coupon codes,lifetime deals"
   },
   "nav": {
     "label": "Main navigation",
@@ -23,7 +23,7 @@
   },
   "footer": {
     "label": "Site information",
-    "tagline": "Software discounts from around the world, with prices, renewals and eligibility spelled out.",
+    "tagline": "Curated digital deals with prices, licenses, renewals and eligibility spelled out.",
     "about": "How we curate",
     "events": "All events",
     "privacy": "Privacy",
@@ -102,7 +102,7 @@
     "title": "All deals",
     "label": "Filter deals",
     "searchLabel": "Search deals",
-    "searchPlaceholder": "Search software, use case or code",
+    "searchPlaceholder": "Search products, services or codes",
     "sortLabel": "Sort by",
     "sort": {
       "curated": "Curated",
@@ -134,9 +134,9 @@
   "hero": {
     "viewEvent": "Explore {event}",
     "pick": "Editor's pick",
-    "genericTitle": "Software deals, spelled out",
+    "genericTitle": "Digital deals, spelled out",
     "genericText": "Compare real prices, renewal terms, coupon codes and deadlines.",
-    "seasonSuffix": "Software Deals",
+    "seasonSuffix": "Digital Deals",
     "endsOn": "Ends {date}",
     "subtitleCount": "{count, plural, one {# active deal} other {# active deals}}",
     "searchButton": "Search",
@@ -149,7 +149,7 @@
   },
   "events": {
     "title": "Events",
-    "text": "Software discounts grouped by shopping season, plus standing offers.",
+    "text": "Digital product and service deals by shopping season, plus standing offers.",
     "section": {
       "live": "Happening now",
       "upcoming": "Coming up",
@@ -167,8 +167,8 @@
     "viewPastPrices": "View past prices",
     "browseCurrent": "Explore {event}",
     "browseAllActive": "Browse active deals",
-    "metaTitle": "{name} Software Deals",
-    "metaDescription": "{count, plural, one {# software deal} other {# software deals}} for {name}, with coupon codes and deadlines. {tagline}"
+    "metaTitle": "{name} Deals",
+    "metaDescription": "{count, plural, one {# deal} other {# deals}} for {name}, with prices, coupon codes and deadlines. {tagline}"
   },
   "topics": {
     "title": "Browse by topic",
@@ -178,7 +178,7 @@
   },
   "category": {
     "metaTitle": "{name} deals and coupon codes",
-    "metaDescription": "Discounts, coupon codes and deadlines for {name} software, with renewal and eligibility terms.",
+    "metaDescription": "Discounts, coupon codes and deadlines for {name}, with renewal and eligibility terms.",
     "text": "Current {name} deals with prices, renewal terms and deadlines.",
     "count": "{count, plural, one {# active deal} other {# active deals}}"
   },
@@ -219,7 +219,7 @@
     "latest": "Latest",
     "lowest": "Lowest",
     "highest": "Highest",
-    "similar": "Similar software",
+    "similar": "Similar products and services",
     "viewFull": "Open full page",
     "metaTitleEvent": "{name} {event} deal and coupon code",
     "metaKeywords": "{name},{name} coupon code,{name} discount,{name} deal",
@@ -268,7 +268,7 @@
   },
   "about": {
     "title": "How we curate",
-    "lead": "Deal Index tracks software discounts from around the world. Here is what we include, how we check it and how the data stays current.",
+    "lead": "Deal Index curates offers on digital products and services, from software, AI and cloud services to courses, ebooks and creative assets. We look for specific benefits and exclude physical goods, account resale and ordinary listings.",
     "source": {
       "title": "Every deal keeps its source",
       "body": "Each deal links to where it came from: the original community list entry or the merchant's public campaign page. Open any deal to see its source and the date it was last checked."
@@ -295,7 +295,7 @@
     },
     "pipeline": {
       "title": "How the data is updated",
-      "body": "An automated pipeline refreshes the data every day. AI drafts the extraction and the translations, and a human reviews every change before it is published."
+      "body": "We refresh deals daily. AI drafts listings and translations. Only offers that pass automated checks and an independent review qualify for automatic publication. Unresolved cases go to a human reviewer."
     },
     "steps": {
       "fetch": {
@@ -308,7 +308,7 @@
       },
       "review": {
         "title": "Review",
-        "text": "A person checks each change. Nothing goes live without approval."
+        "text": "Check merchant evidence, prices and terms. Send uncertain offers to a human reviewer."
       },
       "publish": {
         "title": "Publish",
@@ -325,7 +325,7 @@
     },
     "feedback": {
       "title": "Feedback and corrections",
-      "body": "Found a wrong price, date or term, or want to suggest software? Open an issue on <link>GitHub</link>."
+      "body": "Found a wrong price, date or term, or want to suggest a deal? Open an issue on <link>GitHub</link>."
     }
   },
   "notFound": {

@@ -1,6 +1,7 @@
 import type { Deal } from '@deals/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isTrustedHost, offerKeyFor } from '../extract.ts';
+import { DEAL_SCOPE } from '../prompts.ts';
 import type { Ctx } from '../runtime.ts';
 import { triage } from '../triage.ts';
 import { parseReadme } from '../upstream.ts';
@@ -114,6 +115,39 @@ describe('source contracts', () => {
     expect(vi.mocked(hits.fetcher.raw).mock.calls[0]?.[1].headers).toEqual({
       'X-Subscription-Token': 'fixture',
     });
+  });
+  it('keeps a digital bundle and limits exclusion reasons to known codes', async () => {
+    const signals = parseFeed(
+      '<rss><item><guid>1</guid><title>SQL ebook bundle</title><link>https://shop.example/books</link></item></rss>',
+      config,
+    );
+    const ctx = {
+      extractLlm: {
+        json: async (r: { system: string; parse: (v: unknown) => unknown }) => {
+          expect(r.system).toContain(DEAL_SCOPE);
+          expect(r.system).not.toContain('Only actionable software');
+          const excluded = { isDeal: false, productName: '', offerType: null, merchantUrl: null };
+          return r.parse({
+            results: [
+              { id: 2, ...excluded, reason: 'untrusted\nlog line' },
+              { id: 1, ...excluded, reason: 'unsafe' },
+              {
+                id: 0,
+                isDeal: true,
+                productName: 'SQL',
+                offerType: 'bundle',
+                merchantUrl: 'https://shop.example/books',
+              },
+            ],
+          });
+        },
+      },
+    } as unknown as Ctx;
+    expect(await triage(ctx, [...signals, ...signals, ...signals])).toMatchObject([
+      { isDeal: true, offerType: 'bundle', merchantUrl: 'https://shop.example/books' },
+      { isDeal: false, reason: 'unsafe' },
+      { isDeal: false, reason: 'other' },
+    ]);
   });
   it('rejects incomplete batches and unlisted model URLs', async () => {
     const signals = parseFeed(
