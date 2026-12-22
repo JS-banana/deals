@@ -31,6 +31,7 @@ export interface Icon {
 
 export interface Page {
   tier?: BundleTier | undefined;
+  oneTimePrice?: string | undefined;
   /** Final URL after redirects. */
   url: string;
   status: number | null;
@@ -64,6 +65,7 @@ export function extractPage(
   icons: Icon[];
   lizhiId?: string;
   tier?: BundleTier | undefined;
+  oneTimePrice?: string | undefined;
 } {
   const $ = load(html);
   const title = normalizeText($('title').first().text()) || null;
@@ -97,6 +99,42 @@ export function extractPage(
   const { id, deadline } = lizhiProduct($, url);
   $('script,style,noscript,svg,template,iframe,canvas,[hidden]').remove();
   const body = $('body');
+  // A price may repeat in a headline and checkout panel. Require the same pair
+  // everywhere, at least one explicit "once", and no other visible struck amount.
+  const struck = body
+    .find('s,del')
+    .filter((_, el) => !$(el).closest('[aria-hidden="true"]').length);
+  let oneTimePrice: string | undefined;
+  const pairs = new Set<string>();
+  for (const el of struck.toArray()) {
+    const original = $(el).text().trim();
+    const nodes = $(el).parent().contents().toArray();
+    const [first, second, third] = nodes;
+    const once =
+      nodes.length === 3 && second === el && third?.type === 'text' && third.data.trim() === 'once';
+    const split =
+      nodes.length === 3 &&
+      third === el &&
+      first?.type === 'tag' &&
+      first.name === 'small' &&
+      $(first).text().trim() === '$' &&
+      second?.type === 'text';
+    const sale =
+      once && first?.type === 'text' ? first.data.trim() : split ? `$${second.data.trim()}` : '';
+    const amount = /^\$\d+(?:\.\d{2})?$/;
+    if (
+      !amount.test(sale) ||
+      !amount.test(original) ||
+      Number(sale.slice(1)) >= Number(original.slice(1))
+    ) {
+      oneTimePrice = undefined;
+      break;
+    }
+    pairs.add(`${sale}|${original}`);
+    if (once)
+      oneTimePrice = `HTML <${el.name}> | Sale price: ${sale} | Original price: ${original} | once`;
+  }
+  if (pairs.size !== 1) oneTimePrice = undefined;
   // Adjacent tier controls otherwise collapse e.g. "$25.00" and "3 Items" into "$25.003 Items".
   body.find('[role="radio"]').each((_, el) => {
     const tier = $(el);
@@ -121,11 +159,18 @@ export function extractPage(
   const bodyText = normalizeText(body.text());
 
   const tier = saleWindow?.tier;
-  const head = [title, description, saleWindow?.window, tier && tierQuote(tier), deadline]
+  const head = [
+    title,
+    description,
+    saleWindow?.window,
+    tier && tierQuote(tier),
+    deadline,
+    oneTimePrice,
+  ]
     .filter(Boolean)
     .join('\n');
   const text = normalizeText(`${head}\n${bodyText}`).slice(0, MAX_TEXT_CHARS);
-  return { title, text, bodyChars: bodyText.length, icons, lizhiId: id, tier };
+  return { title, text, bodyChars: bodyText.length, icons, lizhiId: id, tier, oneTimePrice };
 }
 
 // Special-use, multicast and reserved networks from the IANA address registries.
@@ -349,6 +394,7 @@ export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs 
       url: res.url,
       status: res.status,
       tier: parsed.tier,
+      oneTimePrice: parsed.oneTimePrice,
       title: parsed.title,
       text: parsed.text,
       hash: empty ? null : sha256(parsed.text),

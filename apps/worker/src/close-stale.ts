@@ -1,20 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { type Deal, dealState } from '@deals/core';
+import { type Deal, dealSchema, dealState } from '@deals/core';
 import { and, asc, deals, eq, inArray, proposals, rejectProposal, toDeal } from '@deals/db';
 import type { Job } from './runtime.ts';
 import { bump } from './util.ts';
 
 type Pending = typeof proposals.$inferSelect;
-const timing = new Set([
-  'startsAt',
-  'startsOn',
-  'endsAt',
-  'endsOn',
-  'dateZone',
-  'observedEndedAt',
-  'observedLiveOn',
-]);
-
 // Leave a full day for late corrections, including merchants west of the site time zone.
 export function staleReason(
   p: Pending,
@@ -44,14 +34,45 @@ export function staleReason(
       return 'duplicate-flag';
     return;
   }
+  if (p.kind !== 'update' || !p.payload) return;
+  const parsed = dealSchema.safeParse(p.payload.deal);
+  if (!parsed.success) return;
+  const proposed = parsed.data;
+  // A stale instant can otherwise mask a later calendar extension. Require both
+  // bounds independently, and never infer expiry from an early-end observation.
+  for (const d of [current, proposed]) {
+    if (!expired(d) || (d.endsOn && !expired({ ...d, endsAt: null }))) return;
+    if (d.startsAt && Date.parse(d.startsAt) > cutoff.getTime()) return;
+    if (
+      d.endsOn &&
+      ((d.startsOn && d.startsOn > d.endsOn) || (d.observedLiveOn && d.observedLiveOn > d.endsOn))
+    )
+      return;
+  }
+  if (current.merchantUrl !== proposed.merchantUrl || current.offerKey !== proposed.offerKey)
+    return;
+  // Reconstruct the exact base the diff was computed from. Even an unlisted
+  // field changing while a correction waited for review invalidates this match.
+  const seen = new Set<string>();
+  for (const { field, before, after } of p.changes) {
+    if (
+      !Object.hasOwn(current, field) ||
+      seen.has(field) ||
+      !isDeepStrictEqual(current[field as keyof Deal], before) ||
+      !isDeepStrictEqual(proposed[field as keyof Deal], after)
+    )
+      return;
+    seen.add(field);
+  }
   if (
-    p.kind === 'update' &&
-    expired(current) &&
-    p.payload &&
-    expired(p.payload.deal) &&
-    !p.changes.some((c) => timing.has(c.field))
+    Object.keys(current).some(
+      (field) =>
+        !seen.has(field) &&
+        !isDeepStrictEqual(current[field as keyof Deal], proposed[field as keyof Deal]),
+    )
   )
-    return 'expired-update';
+    return;
+  return 'expired-update';
 }
 
 /** Explicit maintenance only. Lock the proposal and re-read its target before making a decision. */
@@ -83,7 +104,12 @@ export const closeStale: Job = async (ctx) => {
         : undefined;
     const reason = staleReason(p, current.get(p.dealId ?? 0), newer, now);
     if (!reason) continue;
-    const summary = `${reason}${reason === 'duplicate-flag' ? ` → #${newer?.id}` : ' · 原活动已过截止日至少 24 小时'}`;
+    const summary =
+      reason === 'duplicate-flag'
+        ? `${reason} → #${newer?.id}`
+        : reason === 'expired-update'
+          ? `${reason} · 报价 #${p.dealId} 与拟议时间均已过期至少 24 小时`
+          : `${reason} · 原活动已过截止日至少 24 小时`;
     ctx.log(`#${p.id} ${summary}`);
     bump(ctx.stats, reason);
     if (ctx.dryRun) continue;
