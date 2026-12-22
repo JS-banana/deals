@@ -48,6 +48,29 @@ describe('extractPage', () => {
     ).toBe('code BF2026 until Jan 5');
   });
 
+  it('binds the structured lifetime price to one matching Granular product', () => {
+    const url = 'https://granular.build/deal/';
+    const offer = {
+      '@type': 'Offer',
+      url,
+      name: 'Pro Lifetime (40% off)',
+      priceCurrency: 'USD',
+      price: '155.40',
+      priceValidUntil: '2027-01-03',
+    };
+    const html = `<script type="application/ld+json">${JSON.stringify({ '@type': 'Product', name: 'Granular Pro', offers: [offer] })}</script>`;
+    expect(extractPage(html, url).text).toContain(
+      'Pro Lifetime | USD 155.40 | priceValidUntil=2027-01-03',
+    );
+    for (const other of [
+      html + html,
+      html.replace('Lifetime', 'Annual'),
+      html.replace('USD', 'CAD'),
+      html.replace('2027-01-03', '2027-02-31'),
+    ])
+      expect(extractPage(other, url).text).not.toContain('priceValidUntil');
+  });
+
   it('separates only hidden and overwritten Lizhi templates from actual buying limits', () => {
     const url = 'https://lizhi.shop/products/tool';
     const tip =

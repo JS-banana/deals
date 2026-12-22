@@ -628,6 +628,65 @@ function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
     if (term) return Number(term[1]) === deal.priceAmount;
   }
   if (deal.merchantUrl === evidence.url && text.includes(quote)) {
+    if (evidence.url === 'https://trydeals.online/' && deal.offerType === 'bundle') {
+      // The comparison is the sum of individual apps, not a former bundle price.
+      const kit =
+        /^Lasso, Replay, Glimpse and Tomato for \$(\d+\.\d{2}) once, tax included, instead of \$\d+\.\d{2}\.$/.exec(
+          quote,
+        );
+      if (kit && (field === 'priceAmount' || field === 'benefitSummary'))
+        return (
+          deal.currency === 'USD' &&
+          text.includes('Paddle checkout · USD · Tax included') &&
+          deal.priceAmount === Number(kit[1]) &&
+          deal.originalAmount === null &&
+          deal.billing === 'one_time' &&
+          deal.benefitSummary?.zh ===
+            `含税买断价 $${kit[1]}，包含 Lasso、Replay、Glimpse 和 Tomato。`
+        );
+      if (
+        field === 'endsAt' &&
+        quote === 'The offer ends at midnight Pacific time after January 1.'
+      ) {
+        const year = /Through January 1, (20\d{2}) · Pacific time/.exec(text)?.[1];
+        return (
+          !!year &&
+          deal.dateZone === 'America/Los_Angeles' &&
+          deal.endsOn === `${year}-01-01` &&
+          !!deal.endsAt &&
+          Date.parse(deal.endsAt) === Date.parse(`${year}-01-02T00:00:00-08:00`)
+        );
+      }
+    }
+    if (
+      evidence.url === 'https://granular.build/deal/' &&
+      (field === 'endsAt' || field === 'endsOn')
+    ) {
+      const deadline = /^Sunday (\d{1,2}) January (20\d{2}) at 23:59 UK time\.$/.exec(quote);
+      if (deadline?.[1] && deal.dateZone === 'Europe/London' && deal.endsAt) {
+        const day = `${deadline[2]}-01-${deadline[1].padStart(2, '0')}`;
+        return (
+          deal.billing === 'one_time' &&
+          deal.currency === 'USD' &&
+          text.includes(
+            `Granular Pro | Pro Lifetime | USD ${deal.priceAmount?.toFixed(2)} | priceValidUntil=${day}`,
+          ) &&
+          deal.endsOn === day &&
+          Date.parse(deal.endsAt) === Date.parse(`${day}T23:59:00Z`)
+        );
+      }
+    }
+    if (evidence.url === 'https://railway.com/pricing' && field === 'benefitSummary') {
+      const trial = /^Trial: higher limits and \$(\d+) in credits for your first (\d+) days$/.exec(
+        quote,
+      );
+      if (trial)
+        return (
+          deal.offerType === 'free_trial' &&
+          deal.benefitSummary?.zh ===
+            `前 ${trial[2]} 天试用可获 $${trial[1]} 额度和更高的资源上限。`
+        );
+    }
     if (deal.currency === 'USD' && (field === 'priceAmount' || field === 'originalAmount')) {
       const firstYear =
         /^(?:Etona Pro's first year is|Your first year of Pro annual for) \$(\d+(?:\.\d{2})?)(?: \(\$[\d.]+\/month\))? instead of \$(\d+(?:\.\d{2})?)$/.exec(

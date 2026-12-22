@@ -4,6 +4,7 @@ import { load } from 'cheerio';
 import { Client, fetch, type Response } from 'undici';
 import {
   type BundleTier,
+  granularLifetime,
   humbleWindow,
   lizhiPrices,
   lizhiProduct,
@@ -104,6 +105,7 @@ export function extractPage(
   const saleWindow = humbleWindow($, url);
   const { id, deadline, limit } = lizhiProduct($, url);
   const prepaid = xcloudTerm($, url);
+  const lifetime = granularLifetime($, url);
   $('script,style,noscript,svg,template,iframe,canvas,[hidden]').remove();
   const body = $('body');
   // A price may repeat in a headline and checkout panel. Require the same pair
@@ -180,6 +182,7 @@ export function extractPage(
     title,
     description,
     saleWindow?.window,
+    lifetime,
     tier && tierQuote(tier),
     deadline,
     prepaid,

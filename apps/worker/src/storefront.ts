@@ -199,6 +199,46 @@ export async function lizhiPrices(raw: Fetcher['raw'], goodsId: string, signal: 
   }
 }
 
+// Granular shows $ on both tabs. Only the corresponding JSON-LD offer
+// supplies the currency and a machine-readable last day.
+export function granularLifetime($: CheerioAPI, url: URL) {
+  if (url.href !== 'https://granular.build/deal/') return;
+  const prices: string[] = [];
+  for (const script of $('script[type="application/ld+json"]').toArray()) {
+    try {
+      const data = JSON.parse($(script).text());
+      if (
+        data?.['@type'] !== 'Product' ||
+        data.name !== 'Granular Pro' ||
+        !Array.isArray(data.offers)
+      )
+        continue;
+      for (const o of data.offers) {
+        if (
+          o?.['@type'] !== 'Offer' ||
+          o.url !== url.href ||
+          !/^Pro Lifetime \(\d+% off\)$/.test(o.name)
+        )
+          continue;
+        if (
+          o.priceCurrency !== 'USD' ||
+          typeof o.price !== 'string' ||
+          !/^\d+\.\d{2}$/.test(o.price) ||
+          !z.iso.date().safeParse(o.priceValidUntil).success
+        )
+          return;
+        prices.push(
+          `Granular Pro | Pro Lifetime | USD ${o.price} | priceValidUntil=${o.priceValidUntil}`,
+        );
+      }
+    } catch {
+      // Malformed structured data cannot establish the sale terms.
+      return;
+    }
+  }
+  if (prices.length === 1) return prices[0];
+}
+
 // xCloud renders multiple regions and three billing periods in one table cell.
 // Keep the default region and Singapore separate; the crossed-out monthly rate
 // is not an original price for the whole term.
