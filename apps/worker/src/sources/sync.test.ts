@@ -389,14 +389,12 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     ).rejects.toThrow('rollback fixture');
     expect(checked).toBe(true);
 
-    // Two independent reports put this offer ahead of the rest of the catalog.
+    // One new invalid vote puts this offer ahead of the rest of the catalog.
     const [grant] = (await listDeals(db, { productSlug: prefix })).filter(
       (d) => d.offerType === 'free_credit',
     );
     if (!grant) throw new Error('missing grant');
-    await db
-      .insert(dealVotes)
-      .values(['a', 'b'].map((voterHash) => ({ voterHash, valid: false, dealId: grant.id })));
+    await db.insert(dealVotes).values({ voterHash: 'a', valid: false, dealId: grant.id });
     let requested: string | undefined;
     const foreign = 'https://unconfirmed.example/archived';
     const checkCtx: Ctx = {

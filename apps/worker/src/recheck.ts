@@ -176,7 +176,8 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
           eq(proposals.status, 'pending'),
           eq(proposals.sourceRef, url),
           eq(proposals.reason, message),
-          eq(proposals.evidence, evidence),
+          // Daily counters or changing review totals do not create a new incident.
+          reason === 'offer-ended' ? undefined : eq(proposals.evidence, evidence),
         ),
       )
       .limit(1);
@@ -217,7 +218,7 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
   }
 
   const codePresent = before.code ? codeAppears(before.code, page.text) : null;
-  if (before.code && codePresent === false && lastObservation?.codePresent === true) {
+  if (before.code && codePresent === false && (lastObservation?.codePresent === true || priority)) {
     await flag('code-missing', `页面不再出现优惠码 ${before.code}`);
   }
   if (!changed) {
@@ -458,9 +459,8 @@ export const recheck: Job = async (ctx) => {
       at: sql`max(${dealVotes.createdAt})`.mapWith(dealVotes.createdAt),
     })
     .from(dealVotes)
-    .where(sql`not ${dealVotes.valid} and ${dealVotes.createdAt} > now() - interval '24 hours'`)
-    .groupBy(dealVotes.dealId)
-    .having(sql`count(distinct ${dealVotes.voterHash}) >= 2`);
+    .where(sql`not ${dealVotes.valid} and ${dealVotes.createdAt} > now() - interval '30 days'`)
+    .groupBy(dealVotes.dealId);
   const priority = new Set(
     reports.filter((r) => r.at.getTime() > (lastAt.get(r.id) ?? 0)).map((r) => r.id),
   );

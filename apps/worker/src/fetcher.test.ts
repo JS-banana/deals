@@ -41,6 +41,36 @@ Line one<br>Line two
 describe('extractPage', () => {
   const page = extractPage(HTML, 'https://acme.test/pricing');
 
+  it('preserves boundaries around inline coupon chips', () => {
+    expect(
+      extractPage('<p>code<code>BF2026</code><span>until Jan 5</span></p>', 'https://example.com')
+        .text,
+    ).toBe('code BF2026 until Jan 5');
+  });
+
+  it('binds the structured lifetime price to one matching Granular product', () => {
+    const url = 'https://granular.build/deal/';
+    const offer = {
+      '@type': 'Offer',
+      url,
+      name: 'Pro Lifetime (40% off)',
+      priceCurrency: 'USD',
+      price: '155.40',
+      priceValidUntil: '2027-01-03',
+    };
+    const html = `<script type="application/ld+json">${JSON.stringify({ '@type': 'Product', name: 'Granular Pro', offers: [offer] })}</script>`;
+    expect(extractPage(html, url).text).toContain(
+      'Pro Lifetime | USD 155.40 | priceValidUntil=2027-01-03',
+    );
+    for (const other of [
+      html + html,
+      html.replace('Lifetime', 'Annual'),
+      html.replace('USD', 'CAD'),
+      html.replace('2027-01-03', '2027-02-31'),
+    ])
+      expect(extractPage(other, url).text).not.toContain('priceValidUntil');
+  });
+
   it('separates only hidden and overwritten Lizhi templates from actual buying limits', () => {
     const url = 'https://lizhi.shop/products/tool';
     const tip =
@@ -49,6 +79,9 @@ describe('extractPage', () => {
       <script>let order_page = "1"; const stock = {maxGoodsNum: 2,}; $('#pro_count').text(pro_limit_buy);</script>
       ${tip}${tip}<div id="proAlert" class="d-none">限购 <strong id="pro_count">3</strong> 件</div>
       <div x-show="isSoldOut" style="display: none;">已售罄</div>`;
+    const popup = '<div id="noStoreNumTips" class="d-none">你选的商品被抢完啦</div>';
+    expect(extractPage(body + popup, url).text).not.toContain('被抢完');
+    expect(extractPage(body + popup.replace('d-none', ''), url).text).toContain('被抢完');
     const clean = extractPage(body, url);
     expect(clean.lizhiLimit).toBe(2);
     expect(clean.text).not.toMatch(/已售罄|限购 3 件/);
@@ -169,6 +202,12 @@ describe('extractPage', () => {
     expect(extractPage(html, url).text).toBe(
       `bundlePage: startDate=${bundlePage.startDate} endDate=${bundlePage.endDate}\nHumble Bundle | Sale price: USD 5 | 1 items: ["SQL basic"]\nSQL`,
     );
+    const timer = '<div>Offer Ends in 00d : 00h : 00m : 00s</div>';
+    expect(extractPage(html + timer, url).text).not.toContain('00d');
+    expect(extractPage(timer, url).text).toContain('00d');
+    expect(
+      extractPage('<p>Offer EndedOctober 15, 2026 - December 3, 2026</p>', url).text,
+    ).toContain('Offer Ended October');
     for (const invalid of [
       html.replace('$f:props', '$a:props'),
       html.replace('USD', 'EUR'),

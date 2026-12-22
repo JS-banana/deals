@@ -234,7 +234,8 @@ function reviewedPatch(
   if (conflicts.length) return { conflict: `优惠已被修改：${conflicts.join('、')}` } as const;
 
   const patch = Object.fromEntries([...fields].map((field) => [field, edited[field]]));
-  if (actor === 'ai') {
+  // Observing an end does not retrospectively verify the original price.
+  if (actor === 'ai' && !fields.has('observedEndedAt')) {
     patch.verified = true;
     fields.add('verified');
   }
@@ -281,6 +282,28 @@ async function publishUpdate(
   )
     return { conflict: '关联产品或活动已变更。' };
   if (actor === 'ai' && record.status !== 'published') return { conflict: '优惠已停止发布。' };
+  // Ordinary flags have no payload. A withdrawal must carry the exact reviewed
+  // version, a merchant snapshot and a single explicit change of visibility.
+  if (proposal.kind === 'flag') {
+    if (
+      actor !== 'ai' ||
+      !proposal.snapshotId ||
+      proposal.sourceRef !== original.deal.merchantUrl ||
+      !isDeepStrictEqual(proposal.changes, [
+        { field: 'status', before: 'published', after: 'hidden' },
+      ])
+    )
+      throw new Error('异常提案缺少下架依据。');
+    const [snapshot] = await tx
+      .select({ url: schema.pageSnapshots.url })
+      .from(schema.pageSnapshots)
+      .where(eq(schema.pageSnapshots.id, proposal.snapshotId));
+    if (snapshot?.url !== original.deal.merchantUrl) throw new Error('下架依据与商家页面不匹配。');
+    if (!isDeepStrictEqual(toDeal(record), original.deal))
+      return { conflict: '待下架报价已变更。' };
+    await tx.update(deals).set({ status: 'hidden' }).where(eq(deals.id, record.id));
+    return { dealId: record.id, payload: original };
+  }
   const patch = reviewedPatch(proposal.changes, original.deal, edited.deal, toDeal(record), actor);
   if (patch.conflict !== undefined) return { conflict: patch.conflict };
   if (!Object.keys(patch.columns).length) throw new Error('更新提案没有变更字段。');
@@ -381,13 +404,13 @@ export async function approveProposal(
     if (!proposal) throw new Error(`proposal ${id} not found`);
     if (proposal.status !== 'pending')
       return { dealId: proposal.dealId, conflict: `该提案已处理（${proposal.status}）。` };
-    if (proposal.kind === 'flag' || !proposal.payload) throw new Error('此提案没有可发布的内容。');
+    if (!proposal.payload) throw new Error('此提案没有可发布的内容。');
     if (actor === 'ai' && (edited || proposal.shadowDecision?.action !== 'auto_approve'))
       throw new Error('只有通过自动发布门禁的原稿可以自动审批。');
     const original = parsePayload(proposal.payload);
     const candidate = edited ? parsePayload(edited) : original;
     const result =
-      proposal.kind === 'update'
+      proposal.kind !== 'create'
         ? await publishUpdate(tx, proposal, original, candidate, actor)
         : await publishCreate(tx, candidate, actor, proposal.shadowDecision?.verified ?? true);
     if ('conflict' in result) {

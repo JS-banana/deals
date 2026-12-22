@@ -385,6 +385,135 @@ describe('merchant field evidence', () => {
     };
     expect(merchantGaps(item, `${page}\n${quote}`)).toContain('observedEndedAt');
   });
+  it('accepts only an archived Humble end panel for a status-only observation', () => {
+    const url = 'https://www.humblebundle.com/software/tools';
+    const quote = 'Offer Ended October 15, 2024 - December 3, 2024';
+    const after = '2024-12-06T00:00:00.000Z';
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      offerType: 'bundle',
+      observedEndedAt: after,
+    };
+    const changes = [{ field: 'observedEndedAt', before: null, after }];
+    const check = (text: string, extra = false) =>
+      missingMerchantEvidence(
+        deal,
+        extra ? [...changes, { field: 'priceAmount', before: 30, after: 19 }] : changes,
+        [{ field: 'observedEndedAt', url, quote }],
+        { url, text },
+      );
+    expect(check(quote)).toEqual([]);
+    expect(check(quote, true)).toContain('priceAmount');
+    expect(check(`${quote}\nAdd to Cart`)).toContain('priceAmount');
+    expect(check(`If ${quote}`)).toContain('priceAmount');
+    expect(check(quote.replace('2024', '2027'))).toContain('observedEndedAt');
+  });
+
+  it('checks the exact student grant against the Microsoft account, term and value', () => {
+    const url = 'https://azure.microsoft.com/en-us/free/students/';
+    const quote = '$ 100 credit\nto use on Azure services within 12 months';
+    const text = [
+      quote,
+      'Available only to full-time university students*',
+      'There is a limit of one account per person.',
+      'Free (no credit card required) with a $100 credit, which can be used within 12 months on most Azure products.',
+    ].join('\n');
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      offerType: 'free_credit',
+      oneTime: false,
+      estimatedValue: 100,
+      eligibility: { zh: '全日制大学生', en: '' },
+      plan: { zh: '学生额度 · 12 个月 · 每人 1 个账户', en: '' },
+      benefitSummary: { zh: '全日制大学生可获得 $100 云服务额度，须在 12 个月内使用。', en: '' },
+    };
+    expect(matchesProgram(deal, text, quote)).toBe(true);
+    expect(matchesProgram(deal, text.replace('full-time', 'part-time'), quote)).toBe(false);
+    expect(matchesProgram({ ...deal, estimatedValue: 200 }, text, quote)).toBe(false);
+  });
+
+  it('keeps the Mac Toolkit price, four apps and end of Pacific day together', () => {
+    const url = 'https://trydeals.online/';
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      offerType: 'bundle',
+      billing: 'one_time',
+      priceAmount: 18.99,
+      originalAmount: null,
+      benefitSummary: { zh: '含税买断价 $18.99，包含 Lasso、Replay、Glimpse 和 Tomato。', en: '' },
+      endsOn: '2027-01-01',
+      endsAt: '2027-01-02T00:00:00-08:00',
+      dateZone: 'America/Los_Angeles',
+    };
+    const quote =
+      'Lasso, Replay, Glimpse and Tomato for $18.99 once, tax included, instead of $44.98.';
+    const end = 'The offer ends at midnight Pacific time after January 1.';
+    const text = [
+      quote,
+      end,
+      'Through January 1, 2027 · Pacific time',
+      'Paddle checkout · USD · Tax included',
+    ].join('\n');
+    const check = (d: Deal) =>
+      missingMerchantEvidence(
+        d,
+        [],
+        [
+          { url, quote, field: 'priceAmount' },
+          { url, quote, field: 'benefitSummary' },
+          { url, quote: end, field: 'endsAt' },
+        ],
+        { url, text },
+      );
+    for (const field of ['priceAmount', 'benefitSummary', 'endsAt'])
+      expect(check(deal)).not.toContain(field);
+    expect(check({ ...deal, originalAmount: 44.98 })).toContain('priceAmount');
+    expect(check({ ...deal, endsAt: '2027-01-01T00:00:00-08:00' })).toContain('endsAt');
+  });
+
+  it('does not confuse initial trial credits with the recurring allowance', () => {
+    const url = 'https://railway.com/pricing';
+    const quote = 'Trial: higher limits and $5 in credits for your first 30 days';
+    const check = (zh: string) =>
+      missingMerchantEvidence(
+        {
+          ...candidate.payload.deal,
+          merchantUrl: url,
+          offerType: 'free_trial',
+          benefitSummary: { zh, en: '' },
+        },
+        [],
+        [{ url, quote, field: 'benefitSummary' }],
+        { url, text: quote },
+      );
+    expect(check('前 30 天试用可获 $5 额度和更高的资源上限。')).not.toContain('benefitSummary');
+    expect(check('每月可获 $5 额度。')).toContain('benefitSummary');
+  });
+
+  it('requires the Granular lifetime amount and last day to agree with the UK cutoff', () => {
+    const url = 'https://granular.build/deal/';
+    const quote = 'Sunday 3 January 2027 at 23:59 UK time.';
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      merchantUrl: url,
+      billing: 'one_time',
+      priceAmount: 155.4,
+      endsOn: '2027-01-03',
+      endsAt: '2027-01-03T23:59:00Z',
+      dateZone: 'Europe/London',
+    };
+    const check = (amount: string) =>
+      missingMerchantEvidence(deal, [], [{ url, quote, field: 'endsAt' }], {
+        url,
+        text: `${quote} Granular Pro | Pro Lifetime | USD ${amount} | priceValidUntil=2027-01-03`,
+      });
+    expect(check('155.40')).not.toContain('endsAt');
+    expect(check('77.40')).toContain('endsAt');
+  });
+
   it('rechecks stored quotes against the snapshot body', () => {
     expect(merchantGaps(candidate, page.replace('USD 19', 'USD 99'))).toContain('priceAmount');
   });

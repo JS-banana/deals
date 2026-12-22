@@ -76,12 +76,14 @@ export function trialFacts(deal: Deal, text: string) {
 
 // Compare both languages against the same complete program clause. Reject changed
 // amounts, eligibility or time units instead of transplanting a new offer into a draft.
+const azure = 'https://azure.microsoft.com/en-us/free/students/';
 const tower = 'https://www.git-tower.com/education';
 const raycast = 'https://www.raycast.com/pro';
 const gitlab = 'https://about.gitlab.com/solutions/startups/';
 const github = 'https://github.com/enterprise/startups';
 
 const programs = new Map([
+  [azure, 'Azure for Students'],
   [tower, 'Tower Pro'],
   [raycast, 'Raycast Pro'],
   [gitlab, 'GitLab Ultimate'],
@@ -95,6 +97,20 @@ export function matchesProgram(deal: Deal, text: string, quote: string) {
   const summary = deal.benefitSummary?.zh;
   const lines = text.split('\n');
   switch (deal.merchantUrl) {
+    case azure:
+      return (
+        deal.offerType === 'free_credit' &&
+        deal.currency === 'USD' &&
+        deal.estimatedValue === 100 &&
+        quote === '$ 100 credit\nto use on Azure services within 12 months' &&
+        lines.includes('Available only to full-time university students*') &&
+        lines.includes('There is a limit of one account per person.') &&
+        lines.includes(
+          'Free (no credit card required) with a $100 credit, which can be used within 12 months on most Azure products.',
+        ) &&
+        deal.plan.zh === '学生额度 · 12 个月 · 每人 1 个账户' &&
+        summary === '全日制大学生可获得 $100 云服务额度，须在 12 个月内使用。'
+      );
     case tower: {
       const months = /^([1-9]\d?) months of Tower Pro, free$/.exec(quote)?.[1];
       return (
