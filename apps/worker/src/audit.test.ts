@@ -105,6 +105,18 @@ describe('merchant field evidence', () => {
     };
     const quote = 'Humble Bundle | Sale price: USD 5 | 2 items: ["Book A","Book B"]';
     expect(matchesTier(deal, quote)).toBe(true);
+    const books = {
+      ...deal,
+      benefitSummary: { zh: '$5 包含 2 本电子书：《Book A》《Book B》。', en: '' },
+    };
+    expect(matchesTier(books, quote)).toBe(true);
+    expect(matchesTier(books, quote.replace('Book B', 'Book C'))).toBe(false);
+    expect(
+      matchesTier(
+        { ...books, benefitSummary: { zh: '支付 $5，获得 1 本《Book A》。', en: '' } },
+        quote,
+      ),
+    ).toBe(false);
     for (const wrong of ['USD 50', 'CAD 5', 'MSRP USD 5'])
       expect(matchesTier(deal, quote.replace('Sale price: USD 5', wrong))).toBe(false);
     expect(matchesTier(deal, quote.replace('USD 5', 'USD 50'))).toBe(false);

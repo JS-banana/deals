@@ -98,6 +98,58 @@ function decodeJson(content: string): unknown {
   return JSON.parse(body);
 }
 
+interface Usage {
+  total_tokens?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+}
+
+// OpenAI Standard, USD per million tokens (input, cached input, output), 2026-12-22.
+// https://developers.openai.com/api/docs/pricing/ — reasoning is already included in completion.
+const rates = new Map<string, [number, number, number]>([
+  ['gpt-6.3-astra', [8, 0.4, 40]],
+  ['gpt-6.1-terra', [1, 0.05, 5]],
+  ['gpt-6-luna', [0.1, 0.01, 0.5]],
+]);
+
+export function recordUsage(
+  stats: Stats,
+  model: string,
+  usage: Usage | undefined,
+  standard: boolean,
+) {
+  bump(stats, 'llmCalls');
+  bump(stats, 'tokens', usage?.total_tokens ?? 0);
+  const prefix = `llm:${model}:`;
+  bump(stats, `${prefix}calls`);
+  const input = usage?.prompt_tokens,
+    output = usage?.completion_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  if (
+    input === undefined ||
+    output === undefined ||
+    cached > input ||
+    ![input, output, cached].every((n) => Number.isSafeInteger(n) && n >= 0)
+  ) {
+    bump(stats, 'unpricedCalls');
+    return;
+  }
+  bump(stats, `${prefix}input`, input);
+  bump(stats, `${prefix}cached`, cached);
+  bump(stats, `${prefix}output`, output);
+  bump(stats, `${prefix}reasoning`, usage?.completion_tokens_details?.reasoning_tokens ?? 0);
+  const rate = rates.get(model);
+  if (!standard || !rate || input > 272000) {
+    bump(stats, 'unpricedCalls');
+    return;
+  }
+  const dollars = ((input - cached) * rate[0] + cached * rate[1] + output * rate[2]) / 1_000_000;
+  const key = `${prefix}estimatedUSD`;
+  stats[key] = Number(((stats[key] ?? 0) + dollars).toFixed(8));
+}
+
 export function createLlm(
   config: LlmConfig,
   stats: Stats,
@@ -135,10 +187,15 @@ export function createLlm(
     }
     const data = (await response.json()) as {
       choices?: Array<{ message?: { content?: string | null }; finish_reason?: string }>;
-      usage?: { total_tokens?: number };
+      usage?: Usage;
+      service_tier?: string;
     };
-    bump(stats, 'llmCalls');
-    bump(stats, 'tokens', data.usage?.total_tokens ?? 0);
+    recordUsage(
+      stats,
+      model,
+      data.usage,
+      isOpenAi(baseUrl) && (!data.service_tier || data.service_tier === 'default'),
+    );
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') {
       bump(stats, 'truncated');

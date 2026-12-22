@@ -7,6 +7,7 @@ import {
   productSchema,
 } from '@deals/core';
 import {
+  and,
   dealVotes,
   desc,
   eq,
@@ -16,6 +17,7 @@ import {
   listEvents,
   pageSnapshots,
   priceObservations,
+  proposals,
   sql,
 } from '@deals/db';
 import { z } from 'zod';
@@ -163,6 +165,25 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
     detail: string,
     evidence: Array<{ field: string; quote: string; url: string }> = [],
   ) => {
+    const message = `${reason}：${detail}`;
+    const [open] = await db
+      .select({ id: proposals.id })
+      .from(proposals)
+      .where(
+        and(
+          eq(proposals.dealId, view.id),
+          eq(proposals.kind, 'flag'),
+          eq(proposals.status, 'pending'),
+          eq(proposals.sourceRef, url),
+          eq(proposals.reason, message),
+          eq(proposals.evidence, evidence),
+        ),
+      )
+      .limit(1);
+    if (open) {
+      bump(stats, 'duplicateFlags');
+      return;
+    }
     bump(stats, 'flags');
     ctx.log(`${view.product.name}: flag ${reason} (${detail})`);
     if (ctx.dryRun) return;
@@ -173,7 +194,7 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
       payload: null,
       changes: [],
       evidence,
-      reason: `${reason}：${detail}`,
+      reason: message,
       confidence: null,
       dedupeKey: `flag:${view.id}:${reason}:${day}`,
       sourceRef: url,

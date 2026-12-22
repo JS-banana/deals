@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { Cron } from 'croner';
 import { auditEval } from './audit-eval.ts';
+import { closeStale } from './close-stale.ts';
 import { importSignals } from './import-signals.ts';
 import { indexNow } from './indexnow.ts';
 import { logos } from './logos.ts';
@@ -19,6 +20,7 @@ const JOBS: Record<string, Job> = {
   'audit-eval': auditEval,
   'review-pending': reviewPending,
   'refresh-bundles': refreshBundles,
+  'close-stale': closeStale,
   'import-signals': importSignals,
   logos,
   'sync-upstream': syncSources('upstream'),
@@ -31,7 +33,8 @@ const JOBS: Record<string, Job> = {
   'notify-offers': notifyOffers,
 };
 
-const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|import-signals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|close-stale|import-signals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+  close-stale --dry-run | close-stale --ids 12,13
   refresh-bundles --ids 12,13 [--dry-run]
   import-signals --file <path> [--dry-run]
   translate [--limit N] [--refresh] [--dry-run]
@@ -109,7 +112,7 @@ function parseArgs(argv: string[]) {
     const arg = rest[i];
     if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--refresh') options.refresh = true;
-    else if (arg === '--ids' && name === 'refresh-bundles') {
+    else if (arg === '--ids' && (name === 'refresh-bundles' || name === 'close-stale')) {
       const ids = rest[++i] ?? '';
       if (!/^[1-9]\d{0,9}(,[1-9]\d{0,9}){0,49}$/.test(ids))
         throw new Error('expected 1–50 proposal IDs');
@@ -132,10 +135,11 @@ function parseArgs(argv: string[]) {
     } else throw new Error(`unknown argument "${arg}"\n${USAGE}`);
   }
   if (
-    name === 'refresh-bundles' &&
-    (!options.ids || Object.keys(options).some((k) => k !== 'dryRun' && k !== 'ids'))
+    (name === 'refresh-bundles' || name === 'close-stale') &&
+    ((!options.ids && !(name === 'close-stale' && options.dryRun)) ||
+      Object.keys(options).some((k) => k !== 'dryRun' && k !== 'ids'))
   )
-    throw new Error('refresh-bundles requires --ids 12,13 [--dry-run]');
+    throw new Error(`${name} requires --ids 12,13 [--dry-run]`);
   if (name === 'import-signals' && !options.file)
     throw new Error('import-signals requires --file <path>');
   return { name, options };

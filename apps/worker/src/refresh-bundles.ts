@@ -60,7 +60,7 @@ export function supplementBundle(p: typeof proposals.$inferSelect, page: Page, n
     !lines.includes(window) ||
     deal.startsOn !== tier.startDate.slice(0, 10) ||
     deal.endsOn !== tier.endDate.slice(0, 10) ||
-    !new RegExp(`(?:^|[^0-9])${tier.items.length}\\s*项`).test(deal.plan.zh) ||
+    !new RegExp(`(?:^|[^0-9])${tier.items.length}\\s*(?:项|本)`).test(deal.plan.zh) ||
     !lines.includes(`${tier.items.length} items for $${tier.amount.toFixed(2)}`) ||
     lines.some((line) => line.length <= 240 && statesOfferEnded(line))
   )

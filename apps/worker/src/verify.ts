@@ -586,6 +586,12 @@ export function matchesTier(deal: Deal, quote: string) {
     );
   if (!offer?.[2] || Number(offer[1]) !== deal.priceAmount) return false;
   const content = offer[2];
+  const books = /^(\d+)\s*本(?:电子书：)?(《.+》)$/.exec(content);
+  if (books)
+    return (
+      Number(books[1]) === items.length &&
+      books[2] === items.map((title) => `《${title}》`).join('')
+    );
   const list = /^(\d+)\s*项(?:内容|素材|学习资源|微缩模型素材)?：(.+)$/.exec(content);
   const joined = items.join('、');
   const lastAnd = items.length > 1 ? `${items.slice(0, -1).join('、')} 和 ${items.at(-1)}` : joined;
