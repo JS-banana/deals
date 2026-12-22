@@ -230,8 +230,9 @@ describe('fetcher transport', () => {
     const first = await page(171.5);
     expect(open.mock.calls[1]?.[0].href).toBe('https://lizhi.shop/site/goods_skus?goods_id=73');
     expect(first.text).toContain('SKU 82 个人版：售价 CNY 171.5，原价 CNY 245.00');
-    expect(first.text).toContain('SKU 83 个人版：不可售');
-    expect(first.text).toContain('SKU 84 个人版：不可售');
+    expect(first.text).toContain('is_selling=true, sku_store_num=-1');
+    expect(first.text).toContain('SKU 83 个人版：不可售 (is_selling=true, sku_store_num=0)');
+    expect(first.text).toContain('SKU 84 个人版：不可售 (is_selling=false, sku_store_num=-1)');
     expect(first.text).not.toContain('SKU 85');
     expect(first.text).toContain('2026-12-25T15:59:59.000Z');
     expect((await page(175)).hash).not.toBe(first.hash);

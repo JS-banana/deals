@@ -94,7 +94,9 @@ export async function lizhiPrices(raw: Fetcher['raw'], goodsId: string, signal: 
       if (!s.is_start) continue;
       const available = s.is_selling && Number(s.sku_store_num) !== 0;
       const price = available ? `售价 CNY ${s.sell_price}，原价 CNY ${s.original_price}` : '不可售';
-      rows.push(`SKU ${s.id} ${name}：${price}`);
+      rows.push(
+        `SKU ${s.id} ${name}：${price} (is_selling=${s.is_selling}, sku_store_num=${s.sku_store_num})`,
+      );
     }
     if (rows.length) return [url, ...rows].join('\n');
   } catch {
