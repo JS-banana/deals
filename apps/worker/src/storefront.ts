@@ -4,8 +4,61 @@ import type { Fetcher } from './fetcher.ts';
 
 const sale = z.object({ slug: z.string(), startDate: z.iso.datetime(), endDate: z.iso.datetime() });
 
+export interface BundleTier {
+  title: string;
+  amount: number;
+  items: string[];
+  startDate: string;
+  endDate: string;
+}
+
+const tierSchema = z.object({
+  price: z.object({ amount: z.number().positive(), currencyCode: z.literal('USD') }),
+  bundleItems: z.array(z.unknown()).min(1).max(500),
+});
+const itemTitle = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(250)
+    .regex(/^[^\r\n]+$/),
+});
+
+/** Only resolve references to items inside this same bundle, never arbitrary Flight paths. */
+function entryTier(data: unknown, record: string): BundleTier | undefined {
+  const parsed = sale
+    .extend({ title: z.string().trim().min(1).max(250), tiers: z.array(tierSchema).min(1).max(20) })
+    .safeParse(data);
+  if (!parsed.success) return;
+  const { title, tiers, startDate, endDate } = parsed.data;
+  const amount = Math.min(...tiers.map((t) => t.price.amount));
+  const matches = tiers.filter((t) => t.price.amount === amount);
+  const tier = matches[0];
+  if (!tier || matches.length !== 1) return;
+  const items: string[] = [];
+  for (let item of tier.bundleItems) {
+    if (typeof item === 'string') {
+      const ref =
+        /^\$([a-f0-9]+):props:children:1:0:props:children:props:bundlePage:tiers:(\d+):bundleItems:(\d+)$/.exec(
+          item,
+        );
+      if (!ref || ref[1] !== record) return;
+      item = tiers[Number(ref[2])]?.bundleItems[Number(ref[3])];
+    }
+    const result = itemTitle.safeParse(item);
+    if (!result.success) return;
+    items.push(result.data.title);
+  }
+  return { title, amount, items, startDate, endDate };
+}
+
+export function tierQuote(tier: BundleTier) {
+  return `Humble Bundle | Sale price: USD ${tier.amount} | ${tier.items.length} items: ${JSON.stringify(tier.items)}`;
+}
+
 /** Humble renders a zero countdown before hydration. Read only the matching product's sale window. */
-export function humbleWindow($: CheerioAPI, url: URL): string | undefined {
+export function humbleWindow($: CheerioAPI, url: URL) {
   if (url.origin !== 'https://www.humblebundle.com') return;
   const slug = /^\/(?:books|software)\/([\w-]+)\/?$/.exec(url.pathname)?.[1];
   if (!slug) return;
@@ -27,8 +80,10 @@ export function humbleWindow($: CheerioAPI, url: URL): string | undefined {
         const result = sale.safeParse(props?.bundlePage);
         if (!result.success || result.data.slug !== slug) continue;
         const { startDate, endDate } = result.data;
-        if (Date.parse(startDate) < Date.parse(endDate))
-          return `bundlePage: startDate=${startDate} endDate=${endDate}`;
+        if (Date.parse(startDate) >= Date.parse(endDate)) continue;
+        const record = line.slice(0, start).match(/[a-f0-9]+$/)?.[0];
+        const tier = record ? entryTier(props.bundlePage, record) : undefined;
+        return { window: `bundlePage: startDate=${startDate} endDate=${endDate}`, tier };
       }
     } catch {
       // Unexpected or split Flight records are not evidence. Never execute the script.

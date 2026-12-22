@@ -81,6 +81,19 @@ describe('extractPage', () => {
   it('only adds the matching Humble sale window, not key expiry or script content', () => {
     const bundlePage = {
       slug: 'sql',
+      title: 'SQL bundle',
+      tiers: [
+        {
+          price: { currencyCode: 'USD', amount: 25 },
+          bundleItems: [{ title: 'SQL basic' }, { title: 'SQL advanced' }],
+        },
+        {
+          price: { currencyCode: 'USD', amount: 5 },
+          bundleItems: [
+            '$f:props:children:1:0:props:children:props:bundlePage:tiers:0:bundleItems:0',
+          ],
+        },
+      ],
       startDate: '2026-12-10T19:00:00.000Z',
       endDate: '2026-12-25T19:00:00.000Z',
       keyExpirationDate: '2027-12-25T19:00:00.000Z',
@@ -93,8 +106,15 @@ describe('extractPage', () => {
     const html = `<script>self.__next_f.push(${data})</script><p>SQL</p>`;
     const url = 'https://www.humblebundle.com/books/sql';
     expect(extractPage(html, url).text).toBe(
-      `bundlePage: startDate=${bundlePage.startDate} endDate=${bundlePage.endDate}\nSQL`,
+      `bundlePage: startDate=${bundlePage.startDate} endDate=${bundlePage.endDate}\nHumble Bundle | Sale price: USD 5 | 1 items: ["SQL basic"]\nSQL`,
     );
+    for (const invalid of [
+      html.replace('$f:props', '$a:props'),
+      html.replace('USD', 'EUR'),
+      html.replace('25}', '5}'),
+    ]) {
+      expect(extractPage(invalid, url).tier).toBeUndefined();
+    }
     for (const other of [`${url}-other`, 'https://elsewhere.example/books/sql']) {
       expect(extractPage(html, other).text).toBe('SQL');
     }

@@ -160,6 +160,14 @@ export interface AuditInputs {
 }
 
 export interface ShadowDecision {
+  /** Exact supplemental review inputs; the original proposal and snapshot stay untouched. */
+  supplement?: {
+    snapshotId: number;
+    evidence: Evidence[];
+    confidence: number;
+    auditInputs: AuditInputs;
+    previousDecision: ShadowDecision | null;
+  };
   action: 'auto_approve' | 'auto_reject' | 'manual_review';
   verified?: boolean;
   score: number | null;

@@ -22,10 +22,12 @@ import { extractCandidate, offerKeyFor } from '../extract.ts';
 import type { Llm } from '../llm.ts';
 import { pruneSnapshots } from '../prune.ts';
 import { recheck } from '../recheck.ts';
+import { refreshBundles } from '../refresh-bundles.ts';
 import { reviewPending } from '../review-pending.ts';
 import { reviewProposal } from '../review-proposal.ts';
 import type { Ctx } from '../runtime.ts';
 import { loadConfig } from '../runtime.ts';
+import { tierQuote } from '../storefront.ts';
 import { type Catalog, entryKey, loadCatalog, UPSTREAM_REPO } from '../upstream.ts';
 import { syncSource } from './sync.ts';
 import type { SourceConfig } from './types.ts';
@@ -855,6 +857,150 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           verified: true,
           merchantUrl: website,
         });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('refreshes only an exact pending tier and keeps both snapshots through pruning', async () => {
+    const rollback = new Error('rollback refreshed bundle');
+    await expect(
+      db.transaction(async (tx) => {
+        const url = `https://www.humblebundle.com/books/${prefix}`;
+        const startDate = '2020-01-01T00:00:00.000Z';
+        const endDate = '2099-01-01T00:00:00.000Z';
+        const tier = { title: prefix, amount: 5, items: ['Book A', 'Book B'], startDate, endDate };
+        const text = [
+          tierQuote(tier),
+          `bundlePage: startDate=${startDate} endDate=${endDate}`,
+          '2 items for $5.00',
+        ].join('\n');
+        const page = {
+          text,
+          tier,
+          url,
+          status: 200,
+          title: prefix,
+          error: null,
+          hash: prefix,
+          icons: [],
+        };
+        const deal = dealSchema.parse({
+          plan: { zh: '2 项内容', en: '2 items' },
+          terms: { zh: '入门档', en: 'Entry tier' },
+          offerType: 'bundle',
+          benefitSummary: { zh: '支付 $5 可获得 2 项内容：Book A 和 Book B。', en: '' },
+          priceAmount: 5,
+          originalAmount: null,
+          currency: 'USD',
+          billing: 'other',
+          discountPercent: null,
+          discountAmount: null,
+          code: null,
+          noCode: false,
+          startsOn: '2020-01-01',
+          endsOn: '2099-01-01',
+          startsAt: startDate,
+          endsAt: endDate,
+          dateZone: null,
+          observedLiveOn: null,
+          oneTime: false,
+          existingUsers: false,
+          renewal: null,
+          eligibility: null,
+          cardNote: null,
+          merchantUrl: url,
+          sourceUrl: url,
+          verified: false,
+          checkedOn: calendarDay(new Date()),
+        });
+        const [snapshot] = await tx
+          .insert(pageSnapshots)
+          .values({ url, httpStatus: 200, text: 'original' })
+          .returning();
+        if (!snapshot) throw new Error('missing snapshot');
+        const id = await fileProposal(tx, {
+          kind: 'create',
+          snapshotId: snapshot.id,
+          sourceRef: url,
+          dedupeKey: `${prefix}:refresh`,
+          payload: {
+            event: prefix,
+            product: {
+              slug: `${prefix}-books`,
+              name: prefix,
+              category: 'developer',
+              summary: { zh: '技术书', en: 'Books' },
+              logoPath: null,
+              website: null,
+            },
+            deal,
+          },
+          reason: 'refresh fixture',
+          confidence: 0.75,
+          evidence: [],
+          auditInputs: {
+            merchantUrl: url,
+            upstreamText: '',
+            notes: ['商家域名尚未经独立确认'],
+            dropped: 0,
+          },
+          shadowDecision: { action: 'manual_review', issues: [], summary: 'previous', score: 80 },
+        });
+        if (!id) throw new Error('missing test proposal');
+        const c: Ctx = {
+          ...ctx,
+          ids: [id],
+          stats: {},
+          db: Object.assign(tx, { $client: db.$client }),
+          config: { ...ctx.config, auto: { ...ctx.config.auto, create: true } },
+          fetcher: { ...ctx.fetcher, page: async () => page },
+        };
+        const read = async () => (await tx.select().from(proposals).where(eq(proposals.id, id)))[0];
+        const before = await read();
+        await refreshBundles({ ...c, dryRun: true });
+        expect(c.stats['shadow:auto_approve']).toBe(1);
+        await refreshBundles({ ...c, config: loadConfig({}) });
+        await refreshBundles({
+          ...c,
+          fetcher: {
+            ...c.fetcher,
+            page: async () => ({
+              ...page,
+              text: text.replace('2 items for $5.00', '2 items for $50.00'),
+            }),
+          },
+        });
+        expect(await read()).toEqual(before);
+        await refreshBundles(c);
+        expect(c.stats.autoApproved).toBe(1);
+        const approved = await read();
+        expect(approved).toMatchObject({
+          status: 'approved',
+          reviewedBy: 'ai',
+          snapshotId: snapshot.id,
+          evidence: [],
+          shadowDecision: {
+            verified: true,
+            supplement: { previousDecision: before?.shadowDecision, confidence: 0.9 },
+          },
+        });
+        const second = approved?.shadowDecision?.supplement?.snapshotId;
+        if (!second) throw new Error('missing supplemental snapshot');
+        await tx
+          .update(pageSnapshots)
+          .set({ fetchedAt: new Date(0) })
+          .where(inArray(pageSnapshots.id, [snapshot.id, second]));
+        await tx.insert(pageSnapshots).values({ url, httpStatus: 200, text: 'newer' });
+        await pruneSnapshots(tx);
+        expect(
+          (
+            await tx
+              .select()
+              .from(pageSnapshots)
+              .where(inArray(pageSnapshots.id, [snapshot.id, second]))
+          ).map((r) => r.text),
+        ).toEqual(expect.arrayContaining(['original', text]));
         throw rollback;
       }),
     ).rejects.toBe(rollback);

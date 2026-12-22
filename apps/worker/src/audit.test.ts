@@ -15,7 +15,7 @@ import {
   translateSystem,
 } from './prompts.ts';
 import { loadConfig } from './runtime.ts';
-import { missingMerchantEvidence } from './verify.ts';
+import { matchesTier, missingMerchantEvidence } from './verify.ts';
 
 function merchantGaps(item: AuditCandidate, text: string) {
   return missingMerchantEvidence(item.payload.deal, item.changes, item.evidence, {
@@ -97,6 +97,27 @@ const decide = (result: AuditResult | null, item = candidate, text = page) =>
   decideProposal(item, text, result, policy);
 
 describe('merchant field evidence', () => {
+  it('requires the entire tier, currency and exact sale price rather than a subset or MSRP', () => {
+    const deal = {
+      ...candidate.payload.deal,
+      priceAmount: 5,
+      benefitSummary: { zh: '支付 $5 可获得 2 项内容：Book A 和 Book B。', en: '' },
+    };
+    const quote = 'Humble Bundle | Sale price: USD 5 | 2 items: ["Book A","Book B"]';
+    expect(matchesTier(deal, quote)).toBe(true);
+    for (const wrong of ['USD 50', 'CAD 5', 'MSRP USD 5'])
+      expect(matchesTier(deal, quote.replace('Sale price: USD 5', wrong))).toBe(false);
+    expect(matchesTier(deal, quote.replace('USD 5', 'USD 50'))).toBe(false);
+    expect(matchesTier(deal, quote.replace('Book B', 'Book C'))).toBe(false);
+    expect(matchesTier(deal, quote.replace('2 items', '3 items'))).toBe(false);
+    expect(matchesTier({ ...deal, currency: 'CAD' }, quote)).toBe(false);
+    expect(
+      matchesTier(
+        { ...deal, benefitSummary: { zh: '支付 $5 可获得 3 项内容：Book A 和 Book B。', en: '' } },
+        quote,
+      ),
+    ).toBe(false);
+  });
   it('matches the type, value, unit, source and deadline for every populated quote field', () => {
     expect(merchantGaps(candidate, page)).toEqual([]);
     for (const { field } of evidence) {

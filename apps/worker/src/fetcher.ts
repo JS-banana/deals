@@ -2,7 +2,13 @@ import { lookup } from 'node:dns';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { load } from 'cheerio';
 import { Client, fetch, type Response } from 'undici';
-import { humbleWindow, lizhiPrices, lizhiProduct } from './storefront.ts';
+import {
+  type BundleTier,
+  humbleWindow,
+  lizhiPrices,
+  lizhiProduct,
+  tierQuote,
+} from './storefront.ts';
 import { createLimiter, errorMessage, sha256, sleep } from './util.ts';
 
 export const USER_AGENT = 'DealIndexBot/1.0 (+https://deals.laifuyou.com/about)';
@@ -24,6 +30,7 @@ export interface Icon {
 }
 
 export interface Page {
+  tier?: BundleTier | undefined;
   /** Final URL after redirects. */
   url: string;
   status: number | null;
@@ -50,7 +57,14 @@ const BLOCKS =
 export function extractPage(
   html: string,
   baseUrl: string,
-): { title: string | null; text: string; bodyChars: number; icons: Icon[]; lizhiId?: string } {
+): {
+  title: string | null;
+  text: string;
+  bodyChars: number;
+  icons: Icon[];
+  lizhiId?: string;
+  tier?: BundleTier | undefined;
+} {
   const $ = load(html);
   const title = normalizeText($('title').first().text()) || null;
   const meta = (selector: string) => ($(selector).first().attr('content') ?? '').trim();
@@ -106,9 +120,12 @@ export function extractPage(
   body.find('td,th').after(' | ');
   const bodyText = normalizeText(body.text());
 
-  const head = [title, description, saleWindow, deadline].filter(Boolean).join('\n');
+  const tier = saleWindow?.tier;
+  const head = [title, description, saleWindow?.window, tier && tierQuote(tier), deadline]
+    .filter(Boolean)
+    .join('\n');
   const text = normalizeText(`${head}\n${bodyText}`).slice(0, MAX_TEXT_CHARS);
-  return { title, text, bodyChars: bodyText.length, icons, lizhiId: id };
+  return { title, text, bodyChars: bodyText.length, icons, lizhiId: id, tier };
 }
 
 // Special-use, multicast and reserved networks from the IANA address registries.
@@ -331,6 +348,7 @@ export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs 
     return {
       url: res.url,
       status: res.status,
+      tier: parsed.tier,
       title: parsed.title,
       text: parsed.text,
       hash: empty ? null : sha256(parsed.text),
