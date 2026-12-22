@@ -15,6 +15,7 @@ import {
   translateSystem,
 } from './prompts.ts';
 import { loadConfig } from './runtime.ts';
+import { trialFacts } from './trials.ts';
 import { matchesTier, missingMerchantEvidence } from './verify.ts';
 
 function merchantGaps(item: AuditCandidate, text: string) {
@@ -97,6 +98,46 @@ const decide = (result: AuditResult | null, item = candidate, text = page) =>
   decideProposal(item, text, result, policy);
 
 describe('merchant field evidence', () => {
+  it('binds trial duration, existing accounts and eligibility to the same official page', () => {
+    const url = 'https://www.notion.com/startups';
+    const offer = '3 months free with Notion AI included';
+    const account =
+      'For non-paying Notion customers with under 100 employees, a valid business website, and a company domain email address.';
+    const text = ['Business plan with Notion AI included', offer, account].join('\n');
+    const deal: Deal = {
+      ...candidate.payload.deal,
+      offerType: 'free_trial',
+      existingUsers: true,
+      merchantUrl: url,
+      plan: { zh: 'Business · 免费试用 3 个月', en: '' },
+    };
+    const facts = trialFacts(deal, text);
+    expect(facts?.summary).toContain('3 个月');
+    for (const bad of [
+      offer,
+      `${offer}\nSign in`,
+      `${offer}\n6 months free with Notion AI included\n${account}`,
+      text.replace('3 months', '13 months'),
+      `${text}\n${text}`,
+    ]) {
+      expect(trialFacts(deal, bad)).toBeUndefined();
+    }
+    expect(trialFacts({ ...deal, merchantUrl: `${url}.fake` }, text)).toBeUndefined();
+    const gaps = (zh: string, quote: string) =>
+      missingMerchantEvidence(
+        { ...deal, benefitSummary: { zh, en: '' } },
+        [],
+        [
+          { field: 'benefitSummary', quote: offer, url },
+          { field: 'existingUsers', quote, url },
+        ],
+        { url, text },
+      );
+    expect(gaps(facts?.summary ?? '', account)).not.toContain('benefitSummary');
+    expect(gaps('无限期免费', account)).toContain('benefitSummary');
+    expect(gaps(facts?.summary ?? '', offer)).toContain('existingUsers');
+  });
+
   it('requires the entire tier, currency and exact sale price rather than a subset or MSRP', () => {
     const deal = {
       ...candidate.payload.deal,

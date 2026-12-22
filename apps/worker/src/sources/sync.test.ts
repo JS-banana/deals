@@ -1083,6 +1083,77 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
             supplement: { previousDecision: before?.shadowDecision, confidence: 0.9 },
           },
         });
+        if (!before?.payload || !before.auditInputs) throw new Error('fixture missing');
+        const { payload, auditInputs } = before;
+        const revisionSource = async (offerKey: string) => {
+          const original = await fileProposal(tx, {
+            kind: 'create',
+            snapshotId: snapshot.id,
+            sourceRef: url,
+            dedupeKey: `${prefix}:revise:${offerKey}`,
+            payload: {
+              ...payload,
+              deal: { ...deal, offerKey, benefitSummary: { zh: '两本书', en: '' } },
+            },
+            reason: 'needs a full list',
+            confidence: 0.75,
+            auditInputs: { ...auditInputs, upstreamText: '该档完整清单：Book A；Book B' },
+            shadowDecision: before.shadowDecision,
+          });
+          if (!original) throw new Error('missing original');
+          return original;
+        };
+        const source = await revisionSource('new-tier');
+        const revise: Ctx = {
+          ...c,
+          job: 'revise-pending',
+          ids: [source],
+          stats: {},
+          config: { ...c.config, auto: { ...c.config.auto, reject: true } },
+        };
+        const getRevision = async (id: number) =>
+          (
+            await tx
+              .select()
+              .from(proposals)
+              .where(eq(proposals.dedupeKey, `revision:${id}`))
+          )[0];
+        await expect(refreshBundles({ ...revise, config: c.config })).rejects.toThrow(
+          'AUTO_REJECT_ENABLED',
+        );
+        await refreshBundles({ ...revise, dryRun: true });
+        expect(revise.stats['shadow:auto_approve']).toBe(1);
+        await refreshBundles({
+          ...revise,
+          fetcher: {
+            ...c.fetcher,
+            page: async () => ({ ...page, tier: { ...tier, items: ['Changed', 'Book B'] } }),
+          },
+        });
+        expect(await getRevision(source)).toBeUndefined();
+        await refreshBundles(revise);
+        expect(await getRevision(source)).toMatchObject({
+          status: 'approved',
+          reviewedBy: 'ai',
+          reviewEdited: false,
+          payload: {
+            deal: { benefitSummary: { zh: '支付 $5 可获得 2 项内容：Book A、Book B。' } },
+          },
+          approvedPayload: { deal: { verified: true } },
+        });
+        const original = async (id: number) =>
+          (await tx.select().from(proposals).where(eq(proposals.id, id)))[0];
+        expect(await original(source)).toMatchObject({
+          status: 'rejected',
+          snapshotId: snapshot.id,
+          payload: { deal: { benefitSummary: { zh: '两本书' } } },
+          shadowDecision: { previousDecision: before.shadowDecision },
+        });
+        const conflict = await revisionSource(deal.offerKey);
+        await refreshBundles({ ...revise, ids: [conflict] });
+        expect(revise.stats.errors).toBe(1);
+        expect(await getRevision(conflict)).toBeUndefined();
+        expect((await original(conflict))?.status).toBe('pending');
         const second = approved?.shadowDecision?.supplement?.snapshotId;
         if (!second) throw new Error('missing supplemental snapshot');
         await tx

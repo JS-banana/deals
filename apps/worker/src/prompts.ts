@@ -22,6 +22,9 @@ const VOLATILE_RULES = `- priceAmount: the price of that plan AFTER the featured
 - startsAt / endsAt: ISO 8601 instant with offset (e.g. 2026-12-03T23:59:00-08:00), ONLY when the sources give an explicit clock time AND a time zone. Otherwise null.
 - dateZone: IANA zone (e.g. America/Los_Angeles) ONLY when the merchant states which time zone its dates use ("US Pacific", "PST"). Otherwise null.`;
 
+const ACCOUNT_RULE =
+  'existingUsers is true when the merchant explicitly allows existing accounts to claim the offer, including eligible free users who can link an account or apply. Preserve plan restrictions in eligibility. A generic login button alone proves nothing. oneTime means a one-time purchase or perpetual licence, not a once-per-user trial or credit.';
+
 const FIELD_RULES = `FIELD RULES (deal)
 - plan (Simplified Chinese): the one specific offer identified by the upstream signal, written as "edition · billing · seats", e.g. "Pro 买断 · 3 台设备". When the signal names no tier, pick the entry-level eligible plan; mention the other plans in terms.
 - For bundles, pair the minimum payment with the exact contents of that tier, never the largest bundle. Use the merchant's exact tier label (e.g. "3 items for $5.00") as evidence when available. Item MSRP totals are not originalAmount. Distinguish the sale deadline from key redemption, access and license expiry. State commercial-use rights only when explicit. Map learning content by subject and assets by intended use to an existing category.
@@ -30,9 +33,8 @@ const FIELD_RULES = `FIELD RULES (deal)
 - billing: one of ${BILLING.join(' | ')}.
   one_time = paid once (lifetime / perpetual licence); first_year = the discount applies to the first year or first term only, then the regular price returns; year = discounted recurring yearly price; month = discounted recurring monthly price; other = anything else (usage credits, bundles, unclear).
 ${VOLATILE_RULES}
-- observedLiveOn: today's date (YYYY-MM-DD) ONLY when the PAGE itself explicitly states the offer is currently live or available (e.g. "available now", "sale is live"). Otherwise null.
-- oneTime: true when the offer is a one-time purchase / perpetual licence.
-- existingUsers: true ONLY when the sources say existing customers or subscribers can also use the offer (upgrade, extension, renewal).
+- observedLiveOn: today's date (YYYY-MM-DD) ONLY when the PAGE itself explicitly states the offer is currently live or available (e.g. "available now", "sale is live"). A signup invitation or geographic availability alone does not establish a start date. Otherwise null.
+- ${ACCOUNT_RULE}
 - terms (Simplified Chinese): which plans/regions qualify, device or seat limits, plans that are excluded, and how the code applies (prefilled, auto-applied, entered at checkout). One to three short sentences.
 - renewal (Simplified Chinese) | null: what happens when the term or update period ends (price after the first year, whether the licence keeps working). Only when stated, else null.
 - eligibility (Simplified Chinese) | null: who may buy (new customers only, existing subscribers, students, limited quantity). Only when stated, else null.
@@ -130,7 +132,7 @@ OUTPUT: one JSON object, no prose, no markdown fences:
 terms, renewal and eligibility are Simplified Chinese strings; never write English.
 
 RULES
-- Only assess the specific offerType and plan in CURRENT, even if the page contains other offers. Include benefitSummary, estimatedValue and howToClaim in deal when supported; quote their exact fields. CURRENT holds the published values. For each field return the value the PAGE shows now. If the PAGE does not say, or says the same thing, return the CURRENT value unchanged; null also means "keep the published value". A page that does not mention the offer is NOT evidence that the offer changed.
+- Only assess the specific offerType and plan in CURRENT, even if the page contains other offers. Keep benefitSummary null for discounts and lifetime purchases. Record material changes such as new upgrade rights or bonus items in terms with evidence. Preserve existing benefitSummary and howToClaim verbatim unless facts changed. Add howToClaim only for documented multi-step instructions. For other offers include benefitSummary and estimatedValue when supported; quote their exact fields. CURRENT holds the published values. For each field return the value the PAGE shows now. If the PAGE does not say, or says the same thing, return the CURRENT value unchanged; null also means "keep the published value". A page that does not mention the offer is NOT evidence that the offer changed.
 - terms, renewal and eligibility: CURRENT shows the Chinese text. Copy it verbatim while it is still accurate. Rewrite only when the PAGE contradicts a fact in it (a price, a plan, a limit, a date); then write the Chinese in the style below and change only what the PAGE changed.
 - offerStillValid = false ONLY when the PAGE clearly says the sale has ended, the offer was withdrawn or the code is no longer accepted. Give a quote as evidence.
 - evidence: a quote of at most 200 characters, copied character for character from the PAGE, for every changed field, every populated price, discount, code and deadline (including unchanged values), billing, renewal, eligibility, timezone and positive applicability flags, and for offerStillValid=false (use field observedEndedAt). Use the exact field name for each quote, with the number and its currency or percent unit together. Quotes that are not verbatim are discarded.
@@ -152,6 +154,7 @@ By default, UPSTREAM alone cannot establish a merchant fact.
 When the top-level sourceTrust field is "curated": facts supported by verbatim quotes from the curated UPSTREAM row can be approved when PAGE omits them and does not state that the offer has ended; do NOT add an issue merely because PAGE omits fields that are verbatim-supported by the curated UPSTREAM row, as the pipeline handles the community-sourced tier automatically. Send unsupported claims, PAGE contradictions, ended offers and broken or mismatched prices to review or reject.
 A concise, objective product.summary.zh up to 60 characters is acceptable; do not add an issue solely for being 31–60 characters. Flag hype, pricing in summary, inaccuracies, or summaries over 60 characters. On update proposals (non-empty changes), do not block on unchanged product metadata.
 Review Chinese copy for objective wording. Do not rewrite the proposal.
+${ACCOUNT_RULE}
 Boolean flags (noCode, oneTime, existingUsers) default to false when unstated; do not flag false as an unsupported negative claim unless the source contradicts it.
 The "today" field is the Asia/Shanghai calendar date of this check; checkedOn and observedLiveOn equal to "today" are current, not future dates.
 Return one JSON object matching {verdict:"approve"|"review"|"reject",score:0..100,dims:{accuracy:0..100,billingAndTerms:0..100,relevance:0..100,copyQuality:0..100},issues:string[],summary:string}, no prose.

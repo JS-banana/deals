@@ -250,6 +250,19 @@ describe('checkDates', () => {
 });
 
 describe('mergeVolatile (field diff)', () => {
+  it('does not invent summaries for discounts or lifetime purchases, but keeps real changes', () => {
+    const benefitSummary = { zh: '优惠价 15 美元', en: '' };
+    for (const offerType of ['discount', 'lifetime'] as const) {
+      const { changes } = mergeVolatile(deal({ offerType, priceAmount: 19 }), {
+        benefitSummary,
+        priceAmount: 15,
+      });
+      expect(changes.map((c) => c.field)).toEqual(['priceAmount']);
+    }
+    expect(mergeVolatile(deal({ offerType: 'bundle' }), { benefitSummary }).changes).toHaveLength(
+      1,
+    );
+  });
   it('reports only real changes with before and after', () => {
     const { deal: merged, changes } = mergeVolatile(deal(), {
       priceAmount: 24,

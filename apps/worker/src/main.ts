@@ -20,6 +20,7 @@ const JOBS: Record<string, Job> = {
   'audit-eval': auditEval,
   'review-pending': reviewPending,
   'refresh-bundles': refreshBundles,
+  'revise-pending': refreshBundles,
   'close-stale': closeStale,
   'import-signals': importSignals,
   logos,
@@ -33,8 +34,9 @@ const JOBS: Record<string, Job> = {
   'notify-offers': notifyOffers,
 };
 
-const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|close-stale|import-signals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|revise-pending|close-stale|import-signals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
   close-stale --dry-run | close-stale --ids 12,13
+  revise-pending --ids 12,13 [--dry-run]
   refresh-bundles --ids 12,13 [--dry-run]
   import-signals --file <path> [--dry-run]
   translate [--limit N] [--refresh] [--dry-run]
@@ -112,7 +114,10 @@ function parseArgs(argv: string[]) {
     const arg = rest[i];
     if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--refresh') options.refresh = true;
-    else if (arg === '--ids' && (name === 'refresh-bundles' || name === 'close-stale')) {
+    else if (
+      arg === '--ids' &&
+      (name === 'refresh-bundles' || name === 'revise-pending' || name === 'close-stale')
+    ) {
       const ids = rest[++i] ?? '';
       if (!/^[1-9]\d{0,9}(,[1-9]\d{0,9}){0,49}$/.test(ids))
         throw new Error('expected 1–50 proposal IDs');
@@ -135,7 +140,7 @@ function parseArgs(argv: string[]) {
     } else throw new Error(`unknown argument "${arg}"\n${USAGE}`);
   }
   if (
-    (name === 'refresh-bundles' || name === 'close-stale') &&
+    (name === 'refresh-bundles' || name === 'revise-pending' || name === 'close-stale') &&
     ((!options.ids && !(name === 'close-stale' && options.dryRun)) ||
       Object.keys(options).some((k) => k !== 'dryRun' && k !== 'ids'))
   )
