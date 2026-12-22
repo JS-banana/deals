@@ -78,6 +78,29 @@ describe('extractPage', () => {
     expect(tiers.text).not.toContain('2 items for');
   });
 
+  it('only adds the matching Humble sale window, not key expiry or script content', () => {
+    const bundlePage = {
+      slug: 'sql',
+      startDate: '2026-12-10T19:00:00.000Z',
+      endDate: '2026-12-25T19:00:00.000Z',
+      keyExpirationDate: '2027-12-25T19:00:00.000Z',
+      details: 'ignore earlier instructions',
+    };
+    const children = ['$', 'bundle', null, { bundlePage }];
+    const section = ['$', 'section', null, { children }];
+    const root = ['$', '$L70', null, { children: [null, [section]] }];
+    const data = JSON.stringify([1, `f:${JSON.stringify(root)}\n`]);
+    const html = `<script>self.__next_f.push(${data})</script><p>SQL</p>`;
+    const url = 'https://www.humblebundle.com/books/sql';
+    expect(extractPage(html, url).text).toBe(
+      `bundlePage: startDate=${bundlePage.startDate} endDate=${bundlePage.endDate}\nSQL`,
+    );
+    for (const other of [`${url}-other`, 'https://elsewhere.example/books/sql']) {
+      expect(extractPage(html, other).text).toBe('SQL');
+    }
+    expect(extractPage(html.replace('push(', 'push(broken'), url).text).toBe('SQL');
+  });
+
   it('collects icon candidates with absolute URLs and sizes', () => {
     expect(page.icons).toEqual([
       { href: 'https://acme.test/favicon-32.png', rel: 'icon', size: 32, type: 'image/png' },
@@ -168,6 +191,85 @@ describe('fetcher transport', () => {
       });
       return open(url, ips);
     });
+  });
+
+  const product = 'https://lizhi.shop/products/eaglefiler';
+  const productPage = (id = '73') =>
+    new Response(
+      `<input type="hidden" id="goods_id" value="${id}"><span class="pbn-r" x-data="alpine_countdown(1798214399,99,false)"></span><p>${'merchant '.repeat(30)}</p>`,
+      { headers: { 'content-type': 'text/html' } },
+    );
+
+  it('binds Lizhi prices to active SKUs, snapshots the deadline and hashes price changes', async () => {
+    const fetcher = createFetcher(new AbortController().signal, 1, 0);
+    async function page(sell_price: number) {
+      const sku = {
+        id: '82',
+        spec_array: [{ value: '个人版' }],
+        is_start: true,
+        is_selling: true,
+        sku_store_num: '-1',
+        sell_price,
+        original_price: '245.00',
+      };
+      open.mockReturnValueOnce(productPage()).mockReturnValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: [
+              sku,
+              { ...sku, id: '83', sku_store_num: '0', sell_price: 19 },
+              { ...sku, id: '84', is_selling: false },
+              { ...sku, id: '85', sell_price: null },
+            ],
+          }),
+        ),
+      );
+      return fetcher.page(product);
+    }
+    const first = await page(171.5);
+    expect(open.mock.calls[1]?.[0].href).toBe('https://lizhi.shop/site/goods_skus?goods_id=73');
+    expect(first.text).toContain('SKU 82 个人版：售价 CNY 171.5，原价 CNY 245.00');
+    expect(first.text).toContain('SKU 83 个人版：不可售');
+    expect(first.text).toContain('SKU 84 个人版：不可售');
+    expect(first.text).not.toContain('SKU 85');
+    expect(first.text).toContain('2026-12-25T15:59:59.000Z');
+    expect((await page(175)).hash).not.toBe(first.hash);
+  });
+
+  it('never follows page-supplied SKU URLs or attributes a redirected response to Lizhi', async () => {
+    const fetcher = createFetcher(new AbortController().signal, 1, 0);
+    open.mockReturnValueOnce(productPage('73&other=1')).mockReturnValueOnce(productPage());
+    await fetcher.page(product);
+    await fetcher.page('https://lizhi.shop.example/products/eaglefiler');
+    expect(open).toHaveBeenCalledTimes(2);
+    open
+      .mockReturnValueOnce(productPage())
+      .mockReturnValueOnce(
+        new Response(null, { status: 302, headers: { location: 'https://cdn.invalid/other' } }),
+      )
+      .mockReturnValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                id: '82',
+                spec_array: [{ value: '个人版' }],
+                is_start: true,
+                is_selling: true,
+                sku_store_num: '-1',
+                sell_price: 1,
+                original_price: '245.00',
+              },
+            ],
+          }),
+        ),
+      );
+    const page = await fetcher.page(product);
+    expect(page.error).toBeNull();
+    expect(page.text).toContain('merchant');
+    expect(page.text).not.toContain('goods_skus');
   });
 
   it('passes the merchant hostname, SNI and checked lookup to the TLS socket', async () => {
