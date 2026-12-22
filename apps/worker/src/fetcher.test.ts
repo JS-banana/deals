@@ -50,6 +50,26 @@ describe('extractPage', () => {
     expect(page.text).toContain('Line one\nLine two');
   });
 
+  it('keeps a single unambiguous one-time sale and its struck price together', () => {
+    const offer = '<span>$15.20 <s>$19</s> once</span>';
+    const repeat = '<div><small>$</small>15.20<s>$19</s></div>';
+    const parse = (html: string) => extractPage(html, 'https://example.com/');
+    const price = 'HTML <s> | Sale price: $15.20 | Original price: $19 | once';
+    expect(parse(offer + repeat)).toMatchObject({
+      oneTimePrice: price,
+      text: expect.stringContaining(price),
+    });
+    for (const html of [
+      repeat,
+      offer.replace('once', 'monthly'),
+      offer.replace('$19', '$12'),
+      offer + repeat.replace('15.20', '14.20'),
+      `<div aria-hidden="true">${offer}</div>`,
+      offer.replace('$15.20', 'A$15.20'),
+    ])
+      expect(parse(html).oneTimePrice).toBeUndefined();
+  });
+
   it('drops script, style, noscript, svg and template content', () => {
     for (const noise of ['secret', 'color:red', 'enable js', 'icon text', 'tmpl', 'track()']) {
       expect(page.text).not.toContain(noise);

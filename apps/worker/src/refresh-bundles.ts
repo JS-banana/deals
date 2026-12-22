@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { dealState } from '@deals/core';
+import { calendarDay, dealState } from '@deals/core';
 import {
   and,
   approveProposal,
@@ -15,11 +15,71 @@ import type { Page } from './fetcher.ts';
 import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import { type Job, saveSnapshot, today } from './runtime.ts';
 import { tierQuote } from './storefront.ts';
-import { bump, errorMessage } from './util.ts';
+import { bump, errorMessage, sha256 } from './util.ts';
 import { matchesTier, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
 
 const unconfirmed = '商家域名尚未经独立确认';
 const official = /^https:\/\/www\.humblebundle\.com\/(?:books|software)\/[\w-]+$/;
+
+// A date-only extension cannot authorize changing the plan, price or any other term.
+function supplementDeadline(p: typeof proposals.$inferSelect, page: Page, now: Date) {
+  const { payload, auditInputs, confidence, changes } = p;
+  const { url, text, oneTimePrice } = page;
+  const dates = changes.filter((c) => c.field !== 'checkedOn');
+  const end = dates[0];
+  if (
+    !payload ||
+    !auditInputs ||
+    !p.dealId ||
+    !p.snapshotId ||
+    p.reviewNote ||
+    p.kind !== 'update' ||
+    p.status !== 'pending' ||
+    p.shadowDecision?.action !== 'manual_review' ||
+    auditInputs.dropped ||
+    auditInputs.notes.length ||
+    auditInputs.sourceTrust ||
+    auditInputs.upstreamText ||
+    confidence === null ||
+    page.error ||
+    page.status !== 200 ||
+    url !== p.sourceRef ||
+    url !== auditInputs.merchantUrl ||
+    !oneTimePrice ||
+    !text.split('\n').includes(oneTimePrice) ||
+    dates.length !== 1 ||
+    end?.field !== 'endsOn' ||
+    typeof end.before !== 'string'
+  )
+    return;
+  const { deal } = payload;
+  if (
+    deal.merchantUrl !== url ||
+    deal.offerType !== 'lifetime' ||
+    deal.billing !== 'one_time' ||
+    !deal.oneTime ||
+    deal.currency !== 'USD' ||
+    !deal.priceAmount ||
+    !deal.originalAmount ||
+    deal.endsAt ||
+    !deal.endsOn ||
+    end.after !== deal.endsOn ||
+    end.before >= deal.endsOn ||
+    deal.endsOn > calendarDay(new Date(now.getTime() + 90 * 86400000)) ||
+    dealState(deal, now) !== 'live' ||
+    text.split('\n').some((line) => line.length <= 240 && statesOfferEnded(line))
+  )
+    return;
+  // Never let a second plan's price elsewhere in the old quotes satisfy these fields.
+  const fields = ['priceAmount', 'originalAmount', 'billing', 'oneTime'];
+  const evidence = p.evidence.filter((e) => !fields.includes(e.field));
+  for (const field of fields) evidence.push({ field, quote: oneTimePrice, url });
+  const renewal = text
+    .split('\n')
+    .find((line) => /^Pay once, free updates, no renewal[.!]?$/i.test(line));
+  if (deal.renewal && renewal) evidence.push({ field: 'renewal', quote: renewal, url });
+  return { payload, evidence, changes, confidence, auditInputs };
+}
 
 /** Keep offer identity, price, tier and campaign fixed for both review modes. */
 function prepare(p: typeof proposals.$inferSelect, page: Page, now: Date, revise: boolean) {
@@ -161,6 +221,8 @@ function prepare(p: typeof proposals.$inferSelect, page: Page, now: Date, revise
 export const refreshBundles: Job = async (ctx) => {
   if (!ctx.ids?.length) throw new Error('explicit proposal IDs required');
   const revise = ctx.job === 'revise-pending';
+  const deadline = ctx.job === 'refresh-deadlines';
+  const kind = deadline ? 'update' : 'create';
   if (revise && !ctx.dryRun && (!ctx.config.auto.create || !ctx.config.auto.reject))
     throw new Error(
       'revise-pending requires AUTO_APPROVE_CREATE=true and AUTO_REJECT_ENABLED=true',
@@ -172,7 +234,7 @@ export const refreshBundles: Job = async (ctx) => {
       and(
         inArray(proposals.id, ctx.ids),
         eq(proposals.status, 'pending'),
-        eq(proposals.kind, 'create'),
+        eq(proposals.kind, kind),
       ),
     );
   ctx.stats.selected = rows.length;
@@ -182,14 +244,17 @@ export const refreshBundles: Job = async (ctx) => {
       const url = p.payload?.deal.merchantUrl;
       if (
         !url ||
-        (!official.test(url) &&
+        (!deadline &&
+          !official.test(url) &&
           !(revise && p.payload && isProgramPage(url, p.payload.product.name)))
       ) {
         bump(ctx.stats, 'unsupported');
         continue;
       }
-      const page = await ctx.fetcher.page(url);
-      const candidate = prepare(p, page, new Date(), revise);
+      let page = await ctx.fetcher.page(url);
+      const candidate = deadline
+        ? supplementDeadline(p, page, new Date())
+        : prepare(p, page, new Date(), revise);
       if (!candidate) {
         ctx.log(
           `#${p.id}: not eligible for automatic supplementation (${page.error ?? 'check merchant, tier and dates'})`,
@@ -197,13 +262,45 @@ export const refreshBundles: Job = async (ctx) => {
         bump(ctx.stats, 'unmatched');
         continue;
       }
-      const gaps = missingMerchantEvidence(candidate.payload.deal, [], candidate.evidence, page);
+      const gaps = missingMerchantEvidence(
+        candidate.payload.deal,
+        candidate.changes,
+        candidate.evidence,
+        page,
+      );
       if (gaps.length || candidate.confidence < 0.8) {
         ctx.log(
           `#${p.id}: manual_review (confidence=${candidate.confidence}, missing=${gaps.join(',')})`,
         );
         bump(ctx.stats, 'incomplete');
         continue;
+      }
+      // Check pricing and the deadline against the sales page alone. Only the
+      // licence and refund policy come from this separate, fixed merchant URL.
+      if (deadline && url === 'https://yado.house/') {
+        const helpUrl = 'https://yado.house/help';
+        const help = await ctx.fetcher.page(helpUrl);
+        const licence = 'One license works on two Macs.';
+        const refund =
+          'Within 14 days of buying, write to hi@yado.house from the email you paid with for a full refund, after which the key stops working.';
+        if (
+          help.error ||
+          help.status !== 200 ||
+          help.url !== helpUrl ||
+          !help.text.includes(licence) ||
+          !help.text.includes(refund) ||
+          page.text.length + help.text.length + 100 > 40000
+        ) {
+          ctx.log(`#${p.id}: manual_review (missing licence or refund terms)`);
+          bump(ctx.stats, 'incomplete');
+          continue;
+        }
+        candidate.evidence.push(
+          { field: 'plan', quote: licence, url: helpUrl },
+          { field: 'cardNote', quote: refund, url: helpUrl },
+        );
+        const text = `${page.text}\n\nMerchant help: ${helpUrl}\n${help.text}`;
+        page = { ...page, text, hash: sha256(text) };
       }
       const revised = !isDeepStrictEqual(candidate.payload, p.payload);
       if (revised) ctx.log(`#${p.id}: ${candidate.payload.deal.benefitSummary?.zh}`);
@@ -217,7 +314,7 @@ export const refreshBundles: Job = async (ctx) => {
         ctx.dryRun ||
         decision.action !== 'auto_approve' ||
         !decision.verified ||
-        !shouldExecute('create', decision, ctx.config.auto)
+        !shouldExecute(kind, decision, ctx.config.auto)
       )
         continue;
       await ctx.db.transaction(async (tx) => {

@@ -930,6 +930,39 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
             cutoff,
           ),
         ).toBeUndefined();
+        if (!p.payload) throw new Error('missing payload');
+        const older = { ...deal, endsOn: '2020-02-01' };
+        const change = { field: 'endsOn', before: older.endsOn, after: deal.endsOn };
+        const extension = { ...update, changes: [change] };
+        expect(staleReason(extension, older, undefined, new Date(+cutoff - 1))).toBeUndefined();
+        expect(staleReason(extension, older, undefined, cutoff)).toBe('expired-update');
+        expect(
+          staleReason(extension, { ...older, priceAmount: 16 }, undefined, cutoff),
+        ).toBeUndefined();
+        expect(
+          staleReason({ ...extension, changes: [change, change] }, older, undefined, cutoff),
+        ).toBeUndefined();
+        expect(
+          staleReason({ ...extension, reviewNote: 'hold' }, older, undefined, cutoff),
+        ).toBeUndefined();
+        const instant = '2020-02-01T10:00:00Z';
+        const masked = {
+          ...extension,
+          payload: { ...p.payload, deal: { ...deal, endsAt: instant, endsOn: '2020-02-05' } },
+          changes: [{ ...change, after: '2020-02-05' }],
+        };
+        expect(
+          staleReason(masked, { ...older, endsAt: instant }, undefined, cutoff),
+        ).toBeUndefined();
+        const open = {
+          ...update,
+          payload: { ...p.payload, deal: { ...deal, endsOn: null, observedEndedAt: instant } },
+          changes: [
+            { field: 'endsOn', before: older.endsOn, after: null },
+            { field: 'observedEndedAt', before: null, after: instant },
+          ],
+        };
+        expect(staleReason(open, older, undefined, cutoff)).toBeUndefined();
         const active = { ...deal, endsOn: null };
         expect(staleReason(update, active, undefined, cutoff)).toBeUndefined();
         const flag = { ...update, kind: 'flag' as const, payload: null };
@@ -954,6 +987,132 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           reviewedBy: 'ai',
           payload: p.payload,
           shadowDecision: { previousDecision: p.shadowDecision },
+        });
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
+  it('verifies a deadline extension against a fresh price pair and never uses the create switch', async () => {
+    const rollback = new Error('rollback deadline');
+    await expect(
+      db.transaction(async (tx) => {
+        const url = `https://${host}/lifetime`;
+        const day = (offset: number) => calendarDay(new Date(Date.now() + offset * 86400000));
+        const endsOn = day(14);
+        const original = dealSchema.parse({
+          offerType: 'lifetime',
+          offerKey: 'single',
+          plan: { zh: '买断', en: 'One-time' },
+          billing: 'one_time',
+          priceAmount: 15.2,
+          originalAmount: 19,
+          currency: 'USD',
+          discountPercent: 20,
+          discountAmount: null,
+          code: null,
+          noCode: false,
+          startsOn: null,
+          endsOn: day(2),
+          startsAt: null,
+          endsAt: null,
+          dateZone: null,
+          observedLiveOn: day(-3),
+          oneTime: true,
+          existingUsers: false,
+          terms: { zh: '一次付款', en: 'Pay once' },
+          renewal: { zh: '免费更新', en: 'Free updates' },
+          eligibility: null,
+          cardNote: null,
+          merchantUrl: url,
+          sourceUrl: url,
+          verified: false,
+          checkedOn: day(-3),
+        });
+        const product = {
+          slug: `${prefix}-deadline`,
+          name: prefix,
+          category: 'utilities' as const,
+          website: url,
+          logoPath: null,
+          summary: { zh: '软件', en: 'App' },
+        };
+        const create = await fileProposal(tx, {
+          kind: 'create',
+          payload: { product, event: prefix, deal: original },
+          reason: 'initial',
+          dedupeKey: `${prefix}-deadline-create`,
+        });
+        if (!create) throw new Error('no create');
+        const { dealId } = await approveProposal(tx, create);
+        if (!dealId) throw new Error('no deal');
+        const [snap] = await tx
+          .insert(pageSnapshots)
+          .values({ url, text: 'old', httpStatus: 200 })
+          .returning();
+        if (!snap) throw new Error('no snapshot');
+        const quote = `20% discount through ${endsOn}`;
+        const id = await fileProposal(tx, {
+          kind: 'update',
+          dealId,
+          sourceRef: url,
+          snapshotId: snap.id,
+          confidence: 0.9,
+          payload: { product, event: prefix, deal: { ...original, endsOn } },
+          changes: [{ field: 'endsOn', before: original.endsOn, after: endsOn }],
+          evidence: ['discountPercent', 'endsOn'].map((field) => ({ field, url, quote })),
+          auditInputs: { merchantUrl: url, upstreamText: '', notes: [], dropped: 0 },
+          shadowDecision: {
+            action: 'manual_review',
+            score: 92,
+            summary: 'needs price',
+            issues: [],
+          },
+          reason: 'extend',
+          dedupeKey: `${prefix}-deadline-update`,
+        });
+        if (!id) throw new Error('no proposal');
+        const oneTimePrice = 'HTML <s> | Sale price: $15.20 | Original price: $19 | once';
+        const page = {
+          ...(await ctx.fetcher.page(url)),
+          oneTimePrice,
+          text: [oneTimePrice, quote, 'Pay once, free updates, no renewal'].join('\n'),
+        };
+        const c: Ctx = {
+          ...ctx,
+          db: Object.assign(tx, { $client: db.$client }),
+          job: 'refresh-deadlines',
+          ids: [id],
+          stats: {},
+          config: loadConfig({ AUTO_APPROVE_UPDATE: 'true' }),
+          fetcher: { ...ctx.fetcher, page: async () => page },
+        };
+        const read = async () => (await tx.select().from(proposals).where(eq(proposals.id, id)))[0];
+        const before = await read();
+        await refreshBundles({ ...c, dryRun: true });
+        expect(c.stats['shadow:auto_approve']).toBe(1);
+        await refreshBundles({ ...c, config: loadConfig({ AUTO_APPROVE_CREATE: 'true' }) });
+        for (const bad of [
+          { url: 'https://other.example/' },
+          { text: page.text.replace(quote, 'Expired') },
+          {
+            oneTimePrice: oneTimePrice.replace('15.20', '16.20'),
+            text: page.text.replace('15.20', '16.20'),
+          },
+        ]) {
+          await refreshBundles({
+            ...c,
+            fetcher: { ...c.fetcher, page: async () => ({ ...page, ...bad }) },
+          });
+        }
+        expect(await read()).toEqual(before);
+        await refreshBundles(c);
+        expect(await read()).toMatchObject({
+          status: 'approved',
+          reviewedBy: 'ai',
+          snapshotId: snap.id,
+          shadowDecision: { supplement: { previousDecision: before?.shadowDecision } },
+          approvedPayload: { deal: { endsOn, verified: true } },
         });
         throw rollback;
       }),
