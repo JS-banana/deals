@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { Cron } from 'croner';
+import { runAgentProposals } from './agent-proposals.ts';
 import { auditEval } from './audit-eval.ts';
 import { closeStale } from './close-stale.ts';
 import { importSignals } from './import-signals.ts';
@@ -36,13 +37,14 @@ const JOBS: Record<string, Job> = {
   'notify-offers': notifyOffers,
 };
 
-const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|review-agent-proposals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
   close-stale --dry-run | close-stale --ids 12,13
   revise-pending --ids 12,13 [--dry-run]
   refresh-renewals --ids 12,13 [--dry-run]
   refresh-deadlines --ids 12,13 [--dry-run]
   refresh-bundles --ids 12,13 [--dry-run]
   import-signals --file <path> [--dry-run]
+  review-agent-proposals --file <path> [--dry-run] (always read-only)
   translate [--limit N] [--refresh] [--dry-run]
   translate-eval | audit-eval [--sample N]`;
 
@@ -154,6 +156,13 @@ function parseArgs(argv: string[]) {
     throw new Error(`${name} requires --ids 12,13 [--dry-run]`);
   if (name === 'import-signals' && !options.file)
     throw new Error('import-signals requires --file <path>');
+  if (name === 'review-agent-proposals') {
+    if (!options.file || Object.keys(options).some((k) => k !== 'file' && k !== 'dryRun'))
+      throw new Error(
+        'review-agent-proposals requires --file <path> [--dry-run] (always read-only)',
+      );
+    options.dryRun = true;
+  }
   return { name, options };
 }
 
@@ -173,7 +182,10 @@ try {
   if (name === 'translate-eval' || name === 'audit-eval') options.dryRun = true;
   const rt = createRuntime(controller.signal);
   try {
-    if (name === 'schedule') await schedule(rt);
+    if (name === 'review-agent-proposals') {
+      if (!options.file) throw new Error('missing input file');
+      if (!(await runAgentProposals(rt, options.file))) exitCode = 1;
+    } else if (name === 'schedule') await schedule(rt);
     else if (!(await runNamed(rt, name, options))) exitCode = 1;
   } finally {
     await rt.db.$client.end({ timeout: 5 });

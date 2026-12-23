@@ -488,6 +488,30 @@ describe('fetcher transport', () => {
     },
   );
 
+  it.each([
+    'http://cdn.invalid/deal',
+    'https://cdn.invalid:444/deal',
+    'https://user:pass@cdn.invalid/deal',
+  ])('rejects non-HTTPS or credentialed structured redirects: %s', async (location) => {
+    open.mockReturnValueOnce(new Response(null, { status: 302, headers: { location } }));
+    await expect(
+      createFetcher(new AbortController().signal, 1, 0, { httpsOnly: true }).raw(start, options),
+    ).rejects.toThrow('expected-https-default-port');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('does not accept truncated HTML as structured merchant evidence', async () => {
+    open.mockReturnValueOnce(
+      new Response(`<html><p>${'a'.repeat(2 * 1024 * 1024)}</p></html>`, {
+        headers: { 'content-type': 'text/html' },
+      }),
+    );
+    const result = await createFetcher(new AbortController().signal, 1, 0, {
+      httpsOnly: true,
+    }).page(start);
+    expect(result).toMatchObject({ status: 200, error: 'truncated-html', text: '' });
+  });
+
   it.each([5, 6])('enforces the five-redirect boundary for %i redirects', async (count) => {
     let remaining = count;
     open.mockImplementation(() =>

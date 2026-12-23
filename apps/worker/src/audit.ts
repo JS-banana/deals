@@ -36,7 +36,11 @@ export interface AuditCandidate {
   auditInputs: AuditInputs;
 }
 
-export async function auditProposal(ctx: Ctx, candidate: AuditCandidate, pageText: string) {
+export async function auditProposal(
+  ctx: Pick<Ctx, 'reviewLlm' | 'signal' | 'log'>,
+  candidate: AuditCandidate,
+  pageText: string,
+) {
   const { payload, changes, evidence, auditInputs } = candidate;
   try {
     return await ctx.reviewLlm.json({
