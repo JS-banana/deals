@@ -8,29 +8,30 @@
 
 在仓库根目录运行 `pnpm worker <job>`（例如 `pnpm worker translate --dry-run`）：
 
-| 任务                | 作用                                                                                                                     |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `sync-upstream`     | 直接从精选 GitHub 黑五清单抽取、翻译并提交提案                                                                           |
-| `recheck`           | 复查商家页、记录价格和结束观测，并跟进未结束季节活动中的精选产品续期                                                     |
-| `review-pending`    | 按 ID 升序重审待审新增及更新提案，更新拟判，并按自动审批开关执行（支持 `--limit N`、`--dry-run`）                        |
-| `refresh-bundles`   | 仅为指定 ID 的 Humble Bundle 待审新增提案重抓入门档商家证据，独立复审，不改原稿                                          |
-| `revise-pending`    | 按指定 ID 补证教育、创业计划、数码荔枝规格，或重建入门档清单及试用权益                                                   |
-| `refresh-deadlines` | 同一活动内，按 ID 补证买断延期或核对 xCloud 地区预付价和新截止日                                                         |
-| `refresh-renewals`  | 从已结束专题的更新提案重新提取当前专题的商家优惠，不覆盖旧报价                                                           |
-| `audit-eval`        | 对有人工结论的原始提案及其商家快照只读回放，输出拟发布错单率、拟拒绝误杀率和可回放数（`--sample N`，默认 15）            |
-| `translate`         | 为缺英文或中文已变化的字段生成英文（支持 `--limit N`、`--refresh`、`--dry-run`）                                         |
-| `translate-eval`    | 抽样评估翻译质量，不写库（支持 `--sample N`，默认 15）                                                                   |
-| `logos`             | 下载产品图标到 `MEDIA_DIR`                                                                                               |
-| `indexnow`          | 将公开优惠和活动的变化通知 Bing 等支持 IndexNow 的搜索引擎（`--dry-run` 可预览待推送网址）                               |
-| `sync-slow`         | GitHub、官方与社区 RSS、Brave 查询。原 `sync-upstream` 命令只运行主 GitHub 清单                                          |
-| `sync-fast`         | Reddit、HN、X/RSSHub 和站内爆料                                                                                          |
-| `import-signals`    | 导入 JSONL（`--file <path>`、`--dry-run`），`sync-fast` 需设置 `SOURCE_AGENT_COLLECTED_ENABLED=true`                     |
-| `prune`             | 清理超过 30 天的历史正文，保留每个 URL 的最新快照与提案证据                                                              |
-| `close-stale`       | 仅按指定 ID 关闭明确过期或已被相同新告警覆盖的提案，必须先试跑，不在定时任务中执行                                       |
-| `digest`            | 记录过去 24 小时运营指标，通过可选的 `NOTIFY_WEBHOOK_URL` 发送待审原因和任务异常                                         |
-| `notify-offers`     | 将分数至少 90 或属于精选活动的 AI 新发布报价发到已配置的群                                                               |
-| `daily`             | 依次运行翻译、图标、慢源同步、复查、清理和异常摘要                                                                       |
-| `schedule`          | 北京时间 06:10 执行 daily，14:10 和 22:10 复查，每两小时 :20 运行快源，每小时 :40 翻译、:55 通知索引，每十分钟检查群通知 |
+| 任务                     | 作用                                                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `sync-upstream`          | 直接从精选 GitHub 黑五清单抽取、翻译并提交提案                                                                               |
+| `recheck`                | 复查商家页、记录价格和结束观测，并跟进未结束季节活动中的精选产品续期                                                         |
+| `review-pending`         | 按 ID 升序重审待审新增及更新提案，更新拟判，并按自动审批开关执行（支持 `--limit N`、`--dry-run`）                            |
+| `refresh-bundles`        | 仅为指定 ID 的 Humble Bundle 待审新增提案重抓入门档商家证据，独立复审，不改原稿                                              |
+| `revise-pending`         | 按指定 ID 补证教育、创业计划、数码荔枝规格，或重建入门档清单及试用权益                                                       |
+| `refresh-deadlines`      | 同一活动内，按 ID 补证买断延期或核对 xCloud 地区预付价和新截止日                                                             |
+| `refresh-renewals`       | 从已结束专题的更新提案重新提取当前专题的商家优惠，不覆盖旧报价                                                               |
+| `audit-eval`             | 对有人工结论的原始提案及其商家快照只读回放，输出拟发布错单率、拟拒绝误杀率和可回放数（`--sample N`，默认 15）                |
+| `translate`              | 为缺英文或中文已变化的字段生成英文（支持 `--limit N`、`--refresh`、`--dry-run`）                                             |
+| `translate-eval`         | 抽样评估翻译质量，不写库（支持 `--sample N`，默认 15）                                                                       |
+| `logos`                  | 下载产品图标到 `MEDIA_DIR`                                                                                                   |
+| `indexnow`               | 将公开优惠和活动的变化通知 Bing 等支持 IndexNow 的搜索引擎（`--dry-run` 可预览待推送网址）                                   |
+| `sync-slow`              | GitHub、官方与社区 RSS、Brave 查询。原 `sync-upstream` 命令只运行主 GitHub 清单                                              |
+| `sync-fast`              | Reddit、HN、X/RSSHub 和站内爆料                                                                                              |
+| `import-signals`         | 导入 JSONL（`--file <path>`、`--dry-run`），`sync-fast` 需设置 `SOURCE_AGENT_COLLECTED_ENABLED=true`                         |
+| `review-agent-proposals` | 按 [V1 结构化提案协议](agent-proposals.md) 独立抓取、核验并审校，输出逐条 JSONL 反馈；默认且始终只读，无入库、发布或队列更新 |
+| `prune`                  | 清理超过 30 天的历史正文，保留每个 URL 的最新快照与提案证据                                                                  |
+| `close-stale`            | 仅按指定 ID 关闭明确过期或已被相同新告警覆盖的提案，必须先试跑，不在定时任务中执行                                           |
+| `digest`                 | 记录过去 24 小时运营指标，通过可选的 `NOTIFY_WEBHOOK_URL` 发送待审原因和任务异常                                             |
+| `notify-offers`          | 将分数至少 90 或属于精选活动的 AI 新发布报价发到已配置的群                                                                   |
+| `daily`                  | 依次运行翻译、图标、慢源同步、复查、清理和异常摘要                                                                           |
+| `schedule`               | 北京时间 06:10 执行 daily，14:10 和 22:10 复查，每两小时 :20 运行快源，每小时 :40 翻译、:55 通知索引，每十分钟检查群通知     |
 
 ## 运行与放量
 

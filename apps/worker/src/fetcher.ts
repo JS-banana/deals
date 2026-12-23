@@ -327,7 +327,21 @@ async function readBody(response: Response, maxBytes: number) {
 }
 
 /** HTTP access with a shared concurrency cap and a minimum delay between hits on the same host. */
-export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs = 1000): Fetcher {
+export function createFetcher(
+  signal: AbortSignal,
+  concurrency = 3,
+  hostDelayMs = 1000,
+  options: { httpsOnly?: boolean } = {},
+): Fetcher {
+  const checkedUrl = (url: string) => {
+    const target = assertPublicUrl(url);
+    if (
+      options.httpsOnly &&
+      (target.protocol !== 'https:' || target.username || target.password || target.port)
+    )
+      throw new Error('expected-https-default-port');
+    return target;
+  };
   const limit = createLimiter(concurrency);
   const nextSlot = new Map<string, number>();
 
@@ -341,7 +355,7 @@ export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs 
   }
 
   async function raw(url: string, opts: FetchOptions): Promise<RawResponse> {
-    let target = assertPublicUrl(url);
+    let target = checkedUrl(url);
     let trustedHeaders = opts.headers;
     return limit(async () => {
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
@@ -367,7 +381,7 @@ export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs 
           if (location !== null && REDIRECT_STATUSES.has(response.status)) {
             await response.body?.cancel();
             if (hops === MAX_REDIRECTS) throw new Error('too-many-redirects');
-            const next = assertPublicUrl(new URL(location, target).href);
+            const next = checkedUrl(new URL(location, target).href);
             if (next.origin !== target.origin) trustedHeaders = undefined;
             target = next;
             continue;
@@ -407,6 +421,7 @@ export function createFetcher(signal: AbortSignal, concurrency = 3, hostDelayMs 
       return failed(null, `network: ${detail}`.slice(0, 200));
     }
     if (res.status >= 400) return failed(res.status, `http-${res.status}`, res.url);
+    if (options.httpsOnly && res.truncated) return failed(res.status, 'truncated-html', res.url);
     if (!/html|xml/i.test(res.contentType)) {
       return failed(res.status, `not-html: ${res.contentType.slice(0, 60)}`, res.url);
     }

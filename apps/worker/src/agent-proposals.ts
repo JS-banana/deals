@@ -1,0 +1,513 @@
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { calendarDay, dealSchema, dealState, productSchema } from '@deals/core';
+import { type Db, listDeals, listEvents, products, proposals } from '@deals/db';
+import { exactProduct, type IdentityProduct, verifyIdentity } from './agent-identity.ts';
+import { hasLabel, isSameOfferFacts, matchOffers, type OfferRecord } from './agent-offer-match.ts';
+import {
+  type AgentProposalInput,
+  MAX_AGENT_FILE_BYTES,
+  MAX_AGENT_LINE_BYTES,
+  MAX_AGENT_ROWS,
+  parseAgentProposal,
+  submissionFingerprint,
+} from './agent-proposal-input.ts';
+import { type AuditCandidate, auditProposal, decideProposal } from './audit.ts';
+import { offerKeyFor } from './extract.ts';
+import { createFetcher, type Fetcher } from './fetcher.ts';
+import { createLlm, type Llm } from './llm.ts';
+import type { Config, Runtime } from './runtime.ts';
+import { httpsLink } from './sources/types.ts';
+import { hostOf, isSharedHost, slugify } from './upstream.ts';
+import { bump, type Stats, sha256 } from './util.ts';
+import {
+  checkDates,
+  fold,
+  missingMerchantEvidence,
+  pickEvent,
+  statesOfferEnded,
+  stripUnverified,
+  verifyEvidence,
+} from './verify.ts';
+
+type CatalogProduct = IdentityProduct & ReturnType<typeof productSchema.parse>;
+interface ReadCatalog {
+  products: CatalogProduct[];
+  events: Awaited<ReturnType<typeof listEvents>>;
+  offers: OfferRecord[];
+}
+
+export async function readCatalog(db: Db): Promise<ReadCatalog> {
+  const [productRows, events, publicAndPrivate, prior] = await Promise.all([
+    db.select().from(products),
+    listEvents(db),
+    listDeals(db, { statuses: ['published', 'draft', 'hidden'] }),
+    db
+      .select({
+        id: proposals.id,
+        status: proposals.status,
+        kind: proposals.kind,
+        payload: proposals.payload,
+        evidence: proposals.evidence,
+      })
+      .from(proposals),
+  ]);
+  return {
+    products: productRows.map((p) => {
+      const hosts = [
+        p.website,
+        ...publicAndPrivate
+          .filter((d) => d.product.id === p.id && d.status === 'published')
+          .map((d) => d.merchantUrl),
+      ]
+        .filter((u): u is string => !!u)
+        .map(hostOf)
+        .filter((h): h is string => !!h && !isSharedHost(h));
+      return { ...productSchema.parse(p), hosts: new Set(hosts) };
+    }),
+    events,
+    offers: [
+      ...publicAndPrivate.map(
+        (d): OfferRecord => ({
+          id: d.id,
+          kind: d.status === 'published' ? 'published' : 'unpublished',
+          payload: {
+            product: productSchema.parse(d.product),
+            event: d.event.slug,
+            deal: dealSchema.parse(d),
+          },
+        }),
+      ),
+      ...prior.flatMap((p): OfferRecord[] => {
+        // Approved creates are represented by the deal. Never treat an old flag as a new offer.
+        if (p.status === 'approved' || p.kind !== 'create' || !p.payload) return [];
+        const product = productSchema.safeParse(p.payload.product);
+        const deal = dealSchema.safeParse(p.payload.deal);
+        if (!product.success || !deal.success) {
+          if (p.status === 'pending')
+            throw new Error('pending proposal schema incompatible with V1');
+          return [];
+        }
+        return [
+          {
+            id: p.id,
+            kind: p.status === 'pending' ? 'pending' : 'historical',
+            payload: { product: product.data, deal: deal.data, event: p.payload.event },
+            evidence: p.evidence,
+          },
+        ];
+      }),
+    ],
+  };
+}
+
+interface ReviewContext {
+  fetcher: Fetcher;
+  reviewLlm: Llm;
+  signal: AbortSignal;
+  policy: Config['auto'];
+  log: (message: string) => void;
+}
+const localized = (zh: string) => ({ zh, en: '' });
+const maybeLocalized = (zh: string | null) => (zh === null ? null : localized(zh));
+// Each commercially sensitive field needs its own scoped merchant evidence. Unknown/false
+// values are not promoted to positive assertions. Global terms may need human confirmation.
+const scopedFields = [
+  'priceAmount',
+  'originalAmount',
+  'discountAmount',
+  'discountPercent',
+  'estimatedValue',
+  'code',
+  'startsOn',
+  'endsOn',
+  'startsAt',
+  'endsAt',
+  'dateZone',
+  'benefitSummary',
+  'howToClaim',
+  'renewal',
+  'eligibility',
+  'billing',
+  'oneTime',
+  'existingUsers',
+  'noCode',
+  'terms',
+] as const;
+const sharedCheckout = (host: string | null) =>
+  isSharedHost(host) ||
+  (!!host &&
+    /(^|\.)(paddle\.com|polar\.sh|stripe\.com|fastspring\.com|payhip\.com|sellfy\.com)$/.test(
+      host,
+    ));
+const social = (host: string) =>
+  /(^|\.)(reddit\.com|redd\.it|news\.ycombinator\.com|x\.com|twitter\.com|t\.co)$/.test(host);
+
+/** One structured candidate. Does not own a DB connection or have a write/publish path. */
+export async function reviewAgentProposal(
+  ctx: ReviewContext,
+  row: AgentProposalInput,
+  catalog: ReadCatalog,
+  now = new Date(),
+) {
+  const productMatches = exactProduct(catalog.products, row.product.name);
+  if (productMatches.length > 1)
+    return { status: 'ambiguous_product', productMatches: productMatches.map((p) => p.slug) };
+  const known = productMatches[0];
+  const product = productSchema.parse(
+    known ?? {
+      slug: slugify(row.product.name) || `app-${sha256(row.product.name).slice(0, 12)}`,
+      name: row.product.name,
+      category: row.product.category,
+      summary: localized(row.product.summary),
+      // Do not pretend a submitted checkout domain is the product's official website.
+      website: null,
+      logoPath: null,
+    },
+  );
+  const { deal } = row;
+  const checkedOn = calendarDay(now);
+  const claim = dealSchema.safeParse({
+    ...deal,
+    plan: localized(deal.plan),
+    benefitSummary: maybeLocalized(deal.benefitSummary),
+    howToClaim: maybeLocalized(deal.howToClaim),
+    terms: localized(deal.terms),
+    renewal: maybeLocalized(deal.renewal),
+    eligibility: maybeLocalized(deal.eligibility),
+    cardNote: maybeLocalized(deal.cardNote),
+    merchantUrl: row.merchantUrl,
+    sourceUrl: row.sourceUrl,
+    offerKey: 'default',
+    verified: false,
+    checkedOn,
+    observedLiveOn: null,
+    observedEndedAt: null,
+  });
+  if (!claim.success)
+    return {
+      status: 'invalid_offer',
+      issues: claim.error.issues.map((i) => ({ field: i.path.join('.'), code: i.code })),
+    };
+  const d = claim.data;
+  if (dealState(d, now) === 'ended') return { status: 'expired' };
+  const requestedHost = hostOf(row.merchantUrl);
+  if (!requestedHost || social(requestedHost)) return { status: 'invalid_merchant_url' };
+
+  const page = await ctx.fetcher.page(row.merchantUrl);
+  const capture = {
+    requestedUrl: row.merchantUrl,
+    finalUrl: page.url,
+    httpStatus: page.status,
+    fetchedAt: new Date().toISOString(),
+    hash: page.hash,
+    title: page.title,
+    // Preserve the exact worker snapshot for read-only replay. Not copied to a proposal.
+    text: page.text,
+  };
+  const finalHost = hostOf(page.url);
+  if (
+    page.error ||
+    page.status !== 200 ||
+    !page.text ||
+    !httpsLink(page.url) ||
+    new URL(page.url).port ||
+    !finalHost ||
+    social(finalHost)
+  )
+    return { status: 'merchant_unavailable', capture, reason: page.error ?? 'invalid final page' };
+  d.merchantUrl = page.url;
+  const event = pickEvent(catalog.events, d, now);
+  if (!catalog.events.some((e) => e.slug === event))
+    return { status: 'event_unavailable', capture };
+  if (page.text.split('\n').some((l) => l.length <= 240 && statesOfferEnded(l)))
+    return { status: 'explicit_end_notice', capture };
+
+  const labelPresent = row.merchantPlan === null || hasLabel(row.merchantPlan, page.text);
+  d.offerKey = offerKeyFor(d, labelPresent ? (row.merchantPlan ?? '') : '');
+  const payload = { product, event, deal: d };
+  const matches = matchOffers(
+    payload,
+    labelPresent ? row.merchantPlan : null,
+    page.text,
+    catalog.offers,
+    now,
+  );
+  const competing = matches.filter((m) => m.relation !== 'different');
+  // Revision IDs are locators, not permission to create or mutate.
+  const targeted =
+    row.revisionOf === undefined
+      ? undefined
+      : competing.find((m) => m.kind === 'pending' && m.id === row.revisionOf);
+  const existing = competing.length === 1 ? competing[0] : undefined;
+  const offerRecord =
+    existing && catalog.offers.find((o) => o.id === existing.id && o.kind === existing.kind);
+  let disposition = 'new_candidate';
+  if (row.revisionOf !== undefined && (targeted?.relation !== 'same' || competing.length !== 1))
+    disposition = 'revision_ambiguous';
+  else if (existing?.kind === 'pending' && existing.relation === 'same')
+    disposition = 'pending_revision';
+  else if (existing?.kind === 'published' && existing.relation === 'same')
+    disposition =
+      offerRecord && isSameOfferFacts(d, offerRecord.payload.deal)
+        ? 'public_duplicate'
+        : 'public_update_candidate';
+  else if (existing?.kind === 'batch' && existing.relation === 'same')
+    disposition =
+      offerRecord && isSameOfferFacts(d, offerRecord.payload.deal)
+        ? 'batch_duplicate'
+        : 'ambiguous_offer';
+  else if (competing.length) disposition = 'ambiguous_offer';
+
+  const identity = await verifyIdentity(ctx.fetcher, row, page.url, catalog.products, known);
+  if (sharedCheckout(finalHost)) identity.status = 'unconfirmed';
+  if (identity.status === 'authority' && !known) product.website = new URL(page.url).origin;
+
+  const quotes = row.evidence.map((e) => {
+    // V1 accepts contiguous original quotations only. Do not bridge two products with ellipses.
+    const confirmed =
+      !/…|\.\.\./.test(e.quote) &&
+      verifyEvidence([e], [{ url: page.url, text: page.text }]).dropped === 0;
+    return { ...e, confirmed };
+  });
+  const kept = quotes
+    .filter((e) => e.confirmed)
+    .map(({ field, quote }) => ({ field, quote, url: page.url }));
+  const dropped = quotes.length - kept.length;
+  const candidate: AuditCandidate = {
+    payload,
+    changes: [],
+    evidence: kept,
+    confidence: 1,
+    auditInputs: {
+      merchantUrl: page.url,
+      // External discovery/identity sources are not offer evidence.
+      upstreamText: '',
+      dropped,
+      notes: [],
+    },
+  };
+  const { notes } = candidate.auditInputs;
+  if (identity.status === 'unconfirmed') notes.push('商家域名尚未经独立确认');
+  if (page.text.length > 40000) notes.push('商家快照超过独立审校完整上下文上限');
+  if (
+    !hasLabel(product.name, page.text) ||
+    !kept.some((e) => e.field === 'name' && hasLabel(product.name, e.quote))
+  )
+    notes.push('商家产品名称缺少对应原文');
+  if (!kept.some((e) => e.field === 'terms')) notes.push('缺少优惠条款原文');
+  if (!labelPresent) notes.push('商家未明确标识该方案');
+  if (row.merchantPlan && !hasLabel(row.merchantPlan, d.plan.zh))
+    notes.push('中文方案与原文方案标识不一致');
+  if (
+    row.merchantPlan &&
+    !kept.some((e) => e.field === 'merchantPlan' && hasLabel(row.merchantPlan ?? '', e.quote))
+  )
+    notes.push('缺少商家方案标识引文');
+  // Without a literal merchant plan/scope, even the product name could cover several
+  // paid tiers. Keep it for review rather than treating a null label as global evidence.
+  if (!row.merchantPlan) notes.push('缺少明确商家方案标识；无命名档位时请核对商品原文范围');
+  const scope = row.merchantPlan ?? product.name;
+  for (const field of scopedFields) {
+    const value = d[field];
+    if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
+    if (
+      !kept.some((e) => {
+        // Do not join a label in one card with a fact from another card.
+        // A compact exact source clause with one fact role is needed for V1.
+        const q = e.quote.trim();
+        return (
+          e.field === field &&
+          hasLabel(scope, q) &&
+          !/[\r\n\t|｜;；•‧·]/.test(q) &&
+          !/…|\.\.\./.test(q) &&
+          page.text
+            .split(/[\r\n\t|｜;；•‧·]/u)
+            .some((clause) => fold(clause).toLowerCase() === fold(q).toLowerCase()) &&
+          // One quote must prove both the selected scope AND the field's actual value.
+          !missingMerchantEvidence(d, [], [e], { url: page.url, text: page.text }).includes(field)
+        );
+      })
+    )
+      notes.push(`缺少同一方案的字段引文：${field}`);
+  }
+  // Do not assign a pass to a fabricated amount simply because another offer has that number.
+  const stripped = stripUnverified(d, page.text);
+  notes.push(...stripped.notes.map((s) => s.replace('，已清空', '（原主张保留，未通过）')));
+  const dates = checkDates(d, now, checkedOn);
+  notes.push(...dates.notes.map((s) => s.replace('，已清空', '（原主张保留，未通过）')));
+  if (d.dateZone) {
+    if (d.endsAt && d.endsOn && calendarDay(new Date(d.endsAt), d.dateZone) !== d.endsOn)
+      notes.push('截止时刻与当地日期不一致');
+    if (d.startsAt && d.startsOn && calendarDay(new Date(d.startsAt), d.dateZone) !== d.startsOn)
+      notes.push('开始时刻与当地日期不一致');
+  }
+  if (d.priceAmount !== null && d.originalAmount !== null && d.discountPercent !== null) {
+    const percent = (1 - d.priceAmount / d.originalAmount) * 100;
+    if (Math.abs(percent - d.discountPercent) > 1)
+      notes.push('实付价、原价与折扣幅度的比较基准不一致');
+  }
+  if (
+    d.priceAmount !== null &&
+    d.originalAmount !== null &&
+    d.discountAmount !== null &&
+    Math.abs(d.originalAmount - d.priceAmount - d.discountAmount) > 0.01
+  )
+    notes.push('实付价、原价与立减金额不一致');
+  candidate.confidence = Math.max(
+    0.05,
+    Math.round((1 - 0.1 * dropped - 0.15 * notes.length) * 100) / 100,
+  );
+  const gaps = missingMerchantEvidence(d, [], kept, { url: page.url, text: page.text });
+  const base = { disposition, capture, identity, matches, quoteChecks: quotes, gaps, candidate };
+  if (
+    [
+      'public_duplicate',
+      'public_update_candidate',
+      'batch_duplicate',
+      'ambiguous_offer',
+      'revision_ambiguous',
+    ].includes(disposition)
+  )
+    return { ...base, status: disposition };
+  if (stripped.notes.length || dates.notes.length || !kept.length)
+    return { ...base, status: 'invalid_evidence' };
+  // Only the independent reviewer is invoked. Never triage, extract, translate or publish.
+  const audit = await auditProposal(ctx, candidate, page.text);
+  const decision = decideProposal(candidate, page.text, audit, ctx.policy);
+  return { ...base, status: 'reviewed', audit, decision };
+}
+
+async function readInput(file: string, signal: AbortSignal) {
+  // Bound input before decoding: a growing file or special file must not bypass stat().
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_AGENT_FILE_BYTES)
+      throw new Error('expected regular file <= 2 MB');
+    const buf = Buffer.alloc(MAX_AGENT_FILE_BYTES + 1);
+    let n = 0;
+    while (n < buf.length) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(buf, n, buf.length - n, n);
+      if (!bytesRead) break;
+      n += bytesRead;
+    }
+    if (n > MAX_AGENT_FILE_BYTES) throw new Error('file exceeds 2 MB');
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, n));
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function reviewAgentBatch(
+  ctx: ReviewContext,
+  content: string,
+  getCatalog: () => Promise<ReadCatalog>,
+  emit: (record: Record<string, unknown>) => void,
+  stats: Stats = {},
+) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  if (lines.length > MAX_AGENT_ROWS) throw new Error('file exceeds 50 lines');
+  const seen = new Map<string, number>();
+  let catalog: ReadCatalog | undefined;
+  let valid = 0;
+  for (const [index, line] of lines.entries()) {
+    ctx.signal.throwIfAborted();
+    const lineNumber = index + 1;
+    if (!line.trim()) continue;
+    let row: AgentProposalInput;
+    try {
+      if (Buffer.byteLength(line) > MAX_AGENT_LINE_BYTES) throw new Error('line exceeds 64 KB');
+      row = parseAgentProposal(line);
+    } catch (error) {
+      emit({
+        version: 1,
+        line: lineNumber,
+        status: 'invalid_input',
+        reason: error instanceof Error ? error.message : 'invalid input',
+      });
+      bump(stats, 'invalid_input');
+      continue;
+    }
+    valid++;
+    const fingerprint = submissionFingerprint(row);
+    const envelope = {
+      version: 1,
+      line: lineNumber,
+      submissionId: row.submissionId ?? null,
+      fingerprint,
+      source: row.source,
+      sourceUrl: row.sourceUrl,
+    };
+    const previous = seen.get(fingerprint);
+    if (previous !== undefined) {
+      emit({ ...envelope, status: 'replay', previousLine: previous });
+      bump(stats, 'replay');
+      continue;
+    }
+    // Catalog errors are fatal, not reported as an individual merchant failure.
+    catalog ??= await getCatalog();
+    try {
+      const result = await reviewAgentProposal(ctx, row, catalog);
+      seen.set(fingerprint, lineNumber);
+      emit({ ...envelope, ...result });
+      bump(stats, result.status);
+      if ('decision' in result && result.decision) {
+        bump(stats, `shadow:${result.decision.action}`);
+        if (result.audit === null) bump(stats, 'audit_unavailable');
+      }
+      // Compare later rows against successful reviewed candidates from this same batch.
+      if (
+        'decision' in result &&
+        result.status === 'reviewed' &&
+        result.disposition === 'new_candidate' &&
+        result.decision?.action === 'auto_approve' &&
+        result.candidate
+      ) {
+        catalog.offers.push({
+          id: fingerprint,
+          kind: 'batch',
+          payload: result.candidate.payload,
+          evidence: result.candidate.evidence,
+        });
+      }
+    } catch {
+      ctx.signal.throwIfAborted();
+      emit({
+        ...envelope,
+        status: 'evaluation_error',
+        reason: 'unable to finish candidate evaluation',
+      });
+      bump(stats, 'evaluation_error');
+    }
+  }
+  return (
+    valid > 0 &&
+    !stats.invalid_input &&
+    !stats.invalid_offer &&
+    !stats.evaluation_error &&
+    !stats.audit_unavailable
+  );
+}
+
+export async function runAgentProposals(rt: Runtime, file: string): Promise<boolean> {
+  const stats: Stats = {};
+  const content = await readInput(file, rt.signal);
+  const success = await reviewAgentBatch(
+    {
+      fetcher: createFetcher(rt.signal, 3, 1000, { httpsOnly: true }),
+      reviewLlm: createLlm(rt.config.review, stats, rt.signal, 1),
+      signal: rt.signal,
+      policy: { ...rt.config.auto, create: false, update: false, reject: false },
+      log: () => console.error('independent reviewer failed'),
+    },
+    content,
+    () => readCatalog(rt.db),
+    (record) => console.log(JSON.stringify(record)),
+    stats,
+  );
+  console.log(JSON.stringify({ version: 1, type: 'summary', dryRun: true, stats }));
+  return success;
+}
