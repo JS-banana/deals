@@ -35,6 +35,26 @@ pnpm worker review-agent-proposals --file .data/agent-signals/structured.jsonl -
 
 直接执行 `node apps/worker/src/main.ts review-agent-proposals --file <绝对路径>` 等价，容器内需能访问文件且具备现有数据库及审校模型配置。命令不以环境变量打开写入，`--apply`、`--ids`、`--refresh`、`--limit` 等参数不适用。每批最多 50 行、2 MiB、单行最多 64 KiB（UTF-8）；每条最多 40 个引文和 2 个身份凭证定位。空白行忽略，计入行数限制。单条格式错误会报告行号并继续，目录读取失败会停止。退出码非零表示输入非法、执行异常或审校服务不可用，不代表其他正常待审结果是运行失败。请保留 stdout JSONL（含最后一条 summary）；审校诊断日志走 stderr。
 
+### 部署后只读验收
+
+先核对 `/api/health` 的 `ok` 和 `version` 是否对应已通过主干 CI 的提交，再用 `docker compose ps` 确认 Worker 正在运行。健康接口只验证 Web 与数据库，不能代替 Worker 命令验收。
+
+在部署目录执行下列命令。样例使用已过期的虚构报价：Worker 必须先读到目录，随后应返回 `expired` 和 `dryRun: true` 的汇总，不请求商家或模型。脚本只给本次进程的数据库连接设置 PostgreSQL 只读模式，不修改常驻服务配置。
+
+```sh
+docker compose exec -T worker sh -ec '
+  file=$(mktemp)
+  trap "rm -f $file" EXIT
+  cat > "$file"
+  export DATABASE_URL="${DATABASE_URL}?options=-c%20default_transaction_read_only%3Don"
+  node apps/worker/src/main.ts review-agent-proposals --file "$file" --dry-run
+' <<'JSONL'
+{"version":1,"source":"smoke","sourceUrl":"https://example.com/sale","product":{"name":"Example App","category":"developer","summary":"开发工具。"},"merchantUrl":"https://example.com/pricing","merchantPlan":"Pro","deal":{"offerType":"discount","plan":"Pro","billing":"year","discountPercent":50,"terms":"年付优惠。","endsOn":"2020-01-01"},"evidence":[{"field":"discountPercent","quote":"Pro 50% off"}]}
+JSONL
+```
+
+上述连接参数适用于仓库 `compose.yaml` 中不含查询参数的数据库 URL。真实商家抓取、字段证据和模型审校需另用已核对的样本验证，不能从 `expired` 推断通过。
+
 ## V1 输入契约
 
 一行一条具体报价。以下为**虚构示例**，不是待发布数据；实际值以商家页面为准：
