@@ -211,6 +211,27 @@ describe('read-only structured review', () => {
     expect(ctx.model).not.toHaveBeenCalled();
   });
 
+  it('reports an unavailable reviewer without approving or marking a successful batch', async () => {
+    const ctx = context();
+    ctx.model.mockRejectedValueOnce(new Error('unavailable'));
+    const reports: Record<string, unknown>[] = [];
+    const stats = {};
+    const ok = await reviewAgentBatch(
+      ctx,
+      JSON.stringify(body),
+      async () => catalog(),
+      (r) => reports.push(r),
+      stats,
+    );
+    expect(ok).toBe(false);
+    expect(reports[0]).toMatchObject({
+      status: 'reviewed',
+      audit: null,
+      decision: { action: 'manual_review' },
+    });
+    expect(stats).toMatchObject({ audit_unavailable: 1 });
+  });
+
   it('does not strip the fabricated value and then approve a different offer', async () => {
     const ctx = context();
     const r = await evaluated(ctx, fixture({ deal: { ...body.deal, discountPercent: 99 } }));
@@ -342,6 +363,226 @@ describe('read-only structured review', () => {
     expect(r).toMatchObject({ decision: { action: 'manual_review' } });
   });
 
+  it.each([
+    ['Pro now USD 20, Team now USD 30', 'Pro regular USD 40, Team regular USD 60'],
+    ['Pro annual subscription. Team now USD 30', 'Pro annual subscription. Team regular USD 60'],
+    ['Pro now USD 20 Team now USD 30', 'Pro regular USD 40 Team regular USD 60'],
+    ['Pro Plus now USD 30', 'Pro Plus regular USD 60'],
+    ['Pro+ now USD 30', 'Pro+ regular USD 60'],
+  ])('does not assign another price to Pro: %s', async (sale, regular) => {
+    const row = fixture({
+      deal: { ...body.deal, priceAmount: 30, originalAmount: 60 },
+      evidence: body.evidence.map((e) =>
+        e.field === 'priceAmount'
+          ? { ...e, quote: sale }
+          : e.field === 'originalAmount'
+            ? { ...e, quote: regular }
+            : e,
+      ),
+    });
+    const r = await evaluated(context([pageText, sale, regular].join('\n')), row);
+    expect(r.gaps).toEqual(expect.arrayContaining(['priceAmount', 'originalAmount']));
+    expect(r).toMatchObject({ decision: { action: 'manual_review' } });
+  });
+
+  it.each(['Pro+', 'Pro Plus'])(
+    'accepts the full %s label with its own fractional price',
+    async (label) => {
+      const replace = (s: string) =>
+        s.replaceAll('Pro', label).replace('USD 20', 'USD 20.25').replace('USD 40', 'USD 40.50');
+      const row = fixture({
+        merchantPlan: label,
+        deal: {
+          ...body.deal,
+          plan: replace(body.deal.plan),
+          priceAmount: 20.25,
+          originalAmount: 40.5,
+        },
+        evidence: body.evidence.map((e) => ({ ...e, quote: replace(e.quote) })),
+      });
+      expect(await evaluated(context(replace(pageText)), row)).toMatchObject({
+        decision: { action: 'auto_approve' },
+        gaps: [],
+      });
+    },
+  );
+
+  it.each([
+    ['billing', 'month', 'Pro annual subscription'],
+    ['billing', 'year', 'Pro first year only'],
+    ['billing', 'one_time', 'Pro annual subscription'],
+    ['billing', 'year', 'Pro not billed annually'],
+    ['oneTime', true, 'Pro annual subscription'],
+    ['oneTime', true, 'Pro one-time trial'],
+    ['existingUsers', true, 'Pro for new users only'],
+    ['existingUsers', true, 'Pro existing users are not eligible'],
+    ['noCode', true, 'Pro code required'],
+    ['noCode', true, 'Pro annual subscription'],
+  ] as const)(
+    'requires the claimed %s=%s, not just a scoped quote: %s',
+    async (field, value, quote) => {
+      const row = fixture({
+        deal: { ...body.deal, [field]: value },
+        evidence: [...body.evidence.filter((e) => e.field !== field), { field, quote }],
+      });
+      const r = await evaluated(context(`${pageText}\n${quote}`), row);
+      expect(r.gaps).toContain(field);
+      expect(r).toMatchObject({ decision: { action: 'manual_review' } });
+    },
+  );
+
+  it.each([
+    ['month', 'Pro billed monthly'],
+    ['first_year', 'Pro first year only'],
+    ['one_time', 'Pro one-time purchase'],
+    ['one_time', 'Pro 买断'],
+  ] as const)(
+    'accepts explicit %s and positive eligibility evidence: %s',
+    async (billing, quote) => {
+      const oneTime = billing === 'one_time';
+      const text =
+        pageText.replaceAll('Pro annual subscription', quote) +
+        '\nPro existing users are eligible\nPro no code required';
+      const row = fixture({
+        deal: { ...body.deal, billing, oneTime, existingUsers: true, noCode: true },
+        evidence: [
+          ...body.evidence.map((e) =>
+            e.quote === 'Pro annual subscription' ? { ...e, quote } : e,
+          ),
+          ...(oneTime ? [{ field: 'oneTime', quote }] : []),
+          { field: 'existingUsers', quote: 'Pro existing users are eligible' },
+          { field: 'noCode', quote: 'Pro no code required' },
+        ],
+      });
+      expect(await evaluated(context(text), row)).toMatchObject({
+        decision: { action: 'auto_approve' },
+      });
+    },
+  );
+
+  it.each([
+    ['Pro code SAVE50', 'Pro offer ends 2026-12-25', 'auto_approve'],
+    ['Pro Plus code SAVE50', 'Pro Plus offer ends 2026-12-25', 'manual_review'],
+    ['Pro code SAVE50', 'Pro offer ends December 25. Team ends December 31, 2026', 'manual_review'],
+  ])('binds coupons and dates to the exact plan: %s / %s', async (code, end, action) => {
+    const row = fixture({
+      deal: { ...body.deal, code: 'SAVE50', endsOn: '2026-12-25' },
+      evidence: [...body.evidence, { field: 'code', quote: code }, { field: 'endsOn', quote: end }],
+    });
+    const r = await evaluated(context([pageText, code, end].join('\n')), row);
+    expect(r).toMatchObject({ decision: { action } });
+  });
+
+  it('does not use a conflicting precise instant to revive an expired calendar date', async () => {
+    const evidence = [
+      { field: 'endsOn', quote: 'Pro offer ends 2026-12-22' },
+      { field: 'endsAt', quote: 'Pro offer ends 2027-01-20T19:00:00Z' },
+    ];
+    const row = fixture({
+      deal: { ...body.deal, endsOn: '2026-12-22', endsAt: '2027-01-20T19:00:00Z' },
+      evidence: [...body.evidence, ...evidence],
+    });
+    const r = await evaluated(context([pageText, ...evidence.map((e) => e.quote)].join('\n')), row);
+    expect(r.candidate.auditInputs.notes.join()).toContain('截止时刻');
+    expect(r).toMatchObject({ decision: { action: 'manual_review' } });
+  });
+
+  it('uses the merchant calendar rather than the UTC date when comparing a precise deadline', async () => {
+    const evidence = [
+      { field: 'endsOn', quote: 'Pro offer ends December 25, 2026' },
+      { field: 'endsAt', quote: 'Pro offer ends 2026-12-26T02:00:00Z' },
+      { field: 'dateZone', quote: 'Pro Pacific time' },
+    ];
+    const row = fixture({
+      deal: {
+        ...body.deal,
+        endsOn: '2026-12-25',
+        endsAt: '2026-12-26T02:00:00Z',
+        dateZone: 'America/Los_Angeles',
+      },
+      evidence: [...body.evidence, ...evidence],
+    });
+    const r = await evaluated(context([pageText, ...evidence.map((e) => e.quote)].join('\n')), row);
+    expect(r).toMatchObject({ decision: { action: 'auto_approve' } });
+  });
+
+  it('requires a verified year to distinguish a renewal from the old season', async () => {
+    const old = (await evaluated()).candidate.payload;
+    old.event = 'bfcm';
+    old.deal.endsOn = '2026-12-01';
+    const cat = catalog([{ id: 10, kind: 'published', payload: old }]);
+    const run = (quote: string, c = cat) =>
+      evaluated(
+        context(`${pageText}\n${quote}`),
+        fixture({
+          deal: { ...body.deal, endsOn: '2027-12-25' },
+          evidence: [...body.evidence, { field: 'endsOn', quote }],
+        }),
+        c,
+      );
+    const unknown = 'Pro offer ends December 25';
+    expect(await run(unknown, catalog())).toMatchObject({
+      gaps: ['endsOn'],
+      decision: { action: 'manual_review' },
+    });
+    expect(await run(unknown)).toMatchObject({ matches: [{ id: 10 }], status: 'invalid_evidence' });
+    expect(await run('Pro offer ends December 25, 2027')).toMatchObject({
+      matches: [],
+      disposition: 'new_candidate',
+      decision: { action: 'auto_approve' },
+    });
+  });
+
+  it('distinguishes a known sibling end notice from a current, global or ambiguous notice', async () => {
+    const run = (notice: string) =>
+      reviewAgentProposal(context(`${pageText}\n${notice}`), fixture(), catalog(), now);
+    expect(await run('Team offer ended')).toMatchObject({ decision: { action: 'auto_approve' } });
+    expect(await run('Pro offer ended')).toMatchObject({ status: 'explicit_end_notice' });
+    expect(await run('This sale has ended.')).toMatchObject({ status: 'explicit_end_notice' });
+    expect(await run('Holiday promotion ended')).toMatchObject({
+      decision: { action: 'manual_review' },
+    });
+    expect(await run('Pro Plus offer ended')).toMatchObject({
+      decision: { action: 'manual_review' },
+    });
+    expect(await run('Team offer ended and Pro offer ended')).toMatchObject({
+      decision: { action: 'manual_review' },
+    });
+  });
+
+  it('keeps the match but never reports a fabricated change or unconfirmed domain as an update', async () => {
+    const old = (await evaluated()).candidate.payload;
+    const cat = catalog([{ id: 11, kind: 'published', payload: old }]);
+    const fake = fixture({ deal: { ...body.deal, priceAmount: 5 } });
+    for (const r of [
+      await evaluated(context(), fake, cat),
+      await evaluated(context(), fixture({ deal: { ...body.deal, priceAmount: null } }), cat),
+      await evaluated(context(pageText, 'https://unrelated.example/'), fixture(), cat),
+    ]) {
+      expect(r).toMatchObject({
+        status: 'invalid_evidence',
+        matches: [{ id: 11, relation: 'same' }],
+      });
+      expect(r.disposition).toBe('public_match');
+    }
+  });
+
+  it('distinguishes a changed purchase link or confirmed price from tracking noise', async () => {
+    const old = (await evaluated()).candidate.payload;
+    old.deal.merchantUrl = `${url}?lang=en&plan=pro`;
+    const cat = catalog([{ id: 12, kind: 'published', payload: old }]);
+    const run = (suffix: string) => evaluated(context(pageText, url + suffix), fixture(), cat);
+    expect((await run('?plan=pro&utm_source=new&lang=en')).status).toBe('public_duplicate');
+    expect((await run('?lang=en&plan=pro&promoCode=HOLIDAY')).status).toBe(
+      'public_update_candidate',
+    );
+    expect((await run('/holiday?lang=en&plan=pro')).status).toBe('public_update_candidate');
+    expect((await run('?lang=en&plan=pro#/checkout')).status).toBe('public_update_candidate');
+    old.deal.merchantUrl = url;
+    old.deal.priceAmount = 30;
+    expect((await evaluated(context(), fixture(), cat)).status).toBe('public_update_candidate');
+  });
+
   it('returns duplicates and exact pending revisions without filing', async () => {
     const initial = await evaluated();
     const old = structuredClone(initial.candidate.payload);
@@ -379,6 +620,8 @@ describe('read-only structured review', () => {
     const r = await evaluated(context(), team, catalog([prior]));
     expect(r.matches).toEqual([{ id: 44, kind: 'published', relation: 'different' }]);
     expect(r.disposition).toBe('new_candidate');
+    const anchored = await evaluated(context(pageText, `${url}#team`), team, catalog([prior]));
+    expect(anchored.disposition).toBe('new_candidate');
     // Renaming the tier without distinct evidence is not a new offer.
     expect(
       matchOffers(
@@ -387,6 +630,7 @@ describe('read-only structured review', () => {
         pageText.replace('Team now USD 30', 'Pro now USD 30'),
         [prior],
         now,
+        true,
       )[0]?.relation,
     ).toBe('ambiguous');
   });

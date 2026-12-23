@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { calendarDay, dealSchema, dealState, productSchema } from '@deals/core';
 import { type Db, listDeals, listEvents, products, proposals } from '@deals/db';
+import { endNotice, supportsScopedClaim } from './agent-evidence.ts';
 import { exactProduct, type IdentityProduct, verifyIdentity } from './agent-identity.ts';
 import { hasLabel, isSameOfferFacts, matchOffers, type OfferRecord } from './agent-offer-match.ts';
 import {
@@ -25,7 +26,6 @@ import {
   fold,
   missingMerchantEvidence,
   pickEvent,
-  statesOfferEnded,
   stripUnverified,
   verifyEvidence,
 } from './verify.ts';
@@ -220,45 +220,12 @@ export async function reviewAgentProposal(
   const event = pickEvent(catalog.events, d, now);
   if (!catalog.events.some((e) => e.slug === event))
     return { status: 'event_unavailable', capture };
-  if (page.text.split('\n').some((l) => l.length <= 240 && statesOfferEnded(l)))
-    return { status: 'explicit_end_notice', capture };
+  const notice = endNotice(page.text, row.merchantPlan);
+  if (notice === 'ended') return { status: 'explicit_end_notice', capture };
 
   const labelPresent = row.merchantPlan === null || hasLabel(row.merchantPlan, page.text);
   d.offerKey = offerKeyFor(d, labelPresent ? (row.merchantPlan ?? '') : '');
   const payload = { product, event, deal: d };
-  const matches = matchOffers(
-    payload,
-    labelPresent ? row.merchantPlan : null,
-    page.text,
-    catalog.offers,
-    now,
-  );
-  const competing = matches.filter((m) => m.relation !== 'different');
-  // Revision IDs are locators, not permission to create or mutate.
-  const targeted =
-    row.revisionOf === undefined
-      ? undefined
-      : competing.find((m) => m.kind === 'pending' && m.id === row.revisionOf);
-  const existing = competing.length === 1 ? competing[0] : undefined;
-  const offerRecord =
-    existing && catalog.offers.find((o) => o.id === existing.id && o.kind === existing.kind);
-  let disposition = 'new_candidate';
-  if (row.revisionOf !== undefined && (targeted?.relation !== 'same' || competing.length !== 1))
-    disposition = 'revision_ambiguous';
-  else if (existing?.kind === 'pending' && existing.relation === 'same')
-    disposition = 'pending_revision';
-  else if (existing?.kind === 'published' && existing.relation === 'same')
-    disposition =
-      offerRecord && isSameOfferFacts(d, offerRecord.payload.deal)
-        ? 'public_duplicate'
-        : 'public_update_candidate';
-  else if (existing?.kind === 'batch' && existing.relation === 'same')
-    disposition =
-      offerRecord && isSameOfferFacts(d, offerRecord.payload.deal)
-        ? 'batch_duplicate'
-        : 'ambiguous_offer';
-  else if (competing.length) disposition = 'ambiguous_offer';
-
   const identity = await verifyIdentity(ctx.fetcher, row, page.url, catalog.products, known);
   if (sharedCheckout(finalHost)) identity.status = 'unconfirmed';
   if (identity.status === 'authority' && !known) product.website = new URL(page.url).origin;
@@ -288,6 +255,7 @@ export async function reviewAgentProposal(
     },
   };
   const { notes } = candidate.auditInputs;
+  if (notice === 'ambiguous') notes.push('无法确认结束声明是否针对当前方案');
   if (identity.status === 'unconfirmed') notes.push('商家域名尚未经独立确认');
   if (page.text.length > 40000) notes.push('商家快照超过独立审校完整上下文上限');
   if (
@@ -308,39 +276,35 @@ export async function reviewAgentProposal(
   // paid tiers. Keep it for review rather than treating a null label as global evidence.
   if (!row.merchantPlan) notes.push('缺少明确商家方案标识；无命名档位时请核对商品原文范围');
   const scope = row.merchantPlan ?? product.name;
+  const merchant = { url: page.url, text: page.text };
+  const gaps = missingMerchantEvidence(d, [], kept, merchant);
+  const clauses = new Set(page.text.split(/[\r\n\t|｜;；•‧·]/u).map((s) => fold(s).toLowerCase()));
   for (const field of scopedFields) {
     const value = d[field];
     if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
     if (
-      !kept.some((e) => {
-        // Do not join a label in one card with a fact from another card.
-        // A compact exact source clause with one fact role is needed for V1.
-        const q = e.quote.trim();
-        return (
-          e.field === field &&
-          hasLabel(scope, q) &&
-          !/[\r\n\t|｜;；•‧·]/.test(q) &&
-          !/…|\.\.\./.test(q) &&
-          page.text
-            .split(/[\r\n\t|｜;；•‧·]/u)
-            .some((clause) => fold(clause).toLowerCase() === fold(q).toLowerCase()) &&
-          // One quote must prove both the selected scope AND the field's actual value.
-          !missingMerchantEvidence(d, [], [e], { url: page.url, text: page.text }).includes(field)
-        );
-      })
-    )
+      !kept.some(
+        (e) =>
+          e.field === field && supportsScopedClaim(d, e, scope, product.name, clauses, merchant),
+      )
+    ) {
+      if (!gaps.includes(field)) gaps.push(field);
       notes.push(`缺少同一方案的字段引文：${field}`);
+    }
   }
   // Do not assign a pass to a fabricated amount simply because another offer has that number.
   const stripped = stripUnverified(d, page.text);
   notes.push(...stripped.notes.map((s) => s.replace('，已清空', '（原主张保留，未通过）')));
   const dates = checkDates(d, now, checkedOn);
   notes.push(...dates.notes.map((s) => s.replace('，已清空', '（原主张保留，未通过）')));
-  if (d.dateZone) {
-    if (d.endsAt && d.endsOn && calendarDay(new Date(d.endsAt), d.dateZone) !== d.endsOn)
-      notes.push('截止时刻与当地日期不一致');
-    if (d.startsAt && d.startsOn && calendarDay(new Date(d.startsAt), d.dateZone) !== d.startsOn)
-      notes.push('开始时刻与当地日期不一致');
+  for (const [label, date, instant] of [
+    ['开始', d.startsOn, d.startsAt],
+    ['截止', d.endsOn, d.endsAt],
+  ] as const) {
+    if (!date || !instant) continue;
+    if (!d.dateZone) notes.push(`${label}时刻与日期并存，缺少商家时区`);
+    else if (calendarDay(new Date(instant), d.dateZone) !== date)
+      notes.push(`${label}时刻与当地日期不一致`);
   }
   if (d.priceAmount !== null && d.originalAmount !== null && d.discountPercent !== null) {
     const percent = (1 - d.priceAmount / d.originalAmount) * 100;
@@ -354,11 +318,50 @@ export async function reviewAgentProposal(
     Math.abs(d.originalAmount - d.priceAmount - d.discountAmount) > 0.01
   )
     notes.push('实付价、原价与立减金额不一致');
+  // Unverified input may locate a record but cannot establish a renewal or update.
+  const supported = !notes.length && !gaps.length && dropped === 0;
+  const matches = matchOffers(
+    payload,
+    labelPresent ? row.merchantPlan : null,
+    page.text,
+    catalog.offers,
+    now,
+    supported,
+  );
+  const competing = matches.filter((m) => m.relation !== 'different');
+  // Revision IDs are locators, not permission to create or mutate.
+  const targeted =
+    row.revisionOf === undefined
+      ? undefined
+      : competing.find((m) => m.kind === 'pending' && m.id === row.revisionOf);
+  const existing = competing.length === 1 ? competing[0] : undefined;
+  const offerRecord =
+    existing && catalog.offers.find((o) => o.id === existing.id && o.kind === existing.kind);
+  let disposition = 'new_candidate';
+  if (row.revisionOf !== undefined && (targeted?.relation !== 'same' || competing.length !== 1))
+    disposition = 'revision_ambiguous';
+  else if (existing?.kind === 'pending' && existing.relation === 'same')
+    disposition = 'pending_revision';
+  else if (existing?.kind === 'published' && existing.relation === 'same' && offerRecord) {
+    const old = offerRecord.payload.deal;
+    // A missing field (including a default false) isn't evidence of a withdrawal.
+    const omitted = scopedFields.filter(
+      (field) =>
+        old[field] != null && old[field] !== false && (d[field] == null || d[field] === false),
+    );
+    if (omitted.length) notes.push(`原报价字段缺少更新依据：${omitted.join('、')}`);
+    if (!supported || omitted.length) disposition = 'public_match';
+    else disposition = isSameOfferFacts(d, old) ? 'public_duplicate' : 'public_update_candidate';
+  } else if (existing?.kind === 'batch' && existing.relation === 'same')
+    disposition =
+      offerRecord && isSameOfferFacts(d, offerRecord.payload.deal)
+        ? 'batch_duplicate'
+        : 'ambiguous_offer';
+  else if (competing.length) disposition = 'ambiguous_offer';
   candidate.confidence = Math.max(
     0.05,
     Math.round((1 - 0.1 * dropped - 0.15 * notes.length) * 100) / 100,
   );
-  const gaps = missingMerchantEvidence(d, [], kept, { url: page.url, text: page.text });
   const base = { disposition, capture, identity, matches, quoteChecks: quotes, gaps, candidate };
   if (
     [
@@ -370,7 +373,7 @@ export async function reviewAgentProposal(
     ].includes(disposition)
   )
     return { ...base, status: disposition };
-  if (stripped.notes.length || dates.notes.length || !kept.length)
+  if (disposition === 'public_match' || stripped.notes.length || dates.notes.length || !kept.length)
     return { ...base, status: 'invalid_evidence' };
   // Only the independent reviewer is invoked. Never triage, extract, translate or publish.
   const audit = await auditProposal(ctx, candidate, page.text);

@@ -18,6 +18,7 @@ export interface OfferMatch {
 
 const comparableUrl = (url: string) => {
   const u = new URL(cleanMerchantUrl(url));
+  // Anchors share the same source document for multi-SKU matching.
   u.hash = '';
   // Query ordering is not offer identity; values (including coupons/specifications) are.
   u.searchParams.sort();
@@ -43,8 +44,11 @@ function tier(label: string, product: string): string {
   return text(label).replace(new RegExp(`^${escaped}\\s*\\(([^()]+)\\)$`, 'u'), '$1');
 }
 
-function sameCommercial(a: Deal, b: Deal) {
+export function isSameOfferFacts(a: Deal, b: Deal) {
   return (
+    // A different anchor can still change the selected SKU or checkout destination.
+    comparableUrl(a.merchantUrl) === comparableUrl(b.merchantUrl) &&
+    new URL(a.merchantUrl).hash === new URL(b.merchantUrl).hash &&
     a.offerType === b.offerType &&
     a.billing === b.billing &&
     a.code === b.code &&
@@ -70,16 +74,13 @@ function sameCommercial(a: Deal, b: Deal) {
   );
 }
 
-export function isSameOfferFacts(a: Deal, b: Deal) {
-  return sameCommercial(a, b);
-}
-
 export function matchOffers(
   candidate: ProposalPayload,
   merchantPlan: string | null,
   merchantText: string,
   records: OfferRecord[],
   now: Date,
+  supported: boolean,
 ): OfferMatch[] {
   const d = candidate.deal;
   const name = normalizeName(candidate.product.name);
@@ -113,6 +114,7 @@ export function matchOffers(
       ? calendarDay(new Date(other.endsAt), other.dateZone ?? DEFAULT_MERCHANT_TIME_ZONE)
       : other.endsOn;
     if (
+      supported &&
       p.event !== candidate.event &&
       dealState(other, now) === 'ended' &&
       oldEnd &&
