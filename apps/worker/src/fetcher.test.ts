@@ -500,6 +500,22 @@ describe('fetcher transport', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it('does not request the cross-origin destination of a redirect in single-origin inspection', async () => {
+    open.mockReturnValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://other-merchant.invalid/sale' },
+      }),
+    );
+    await expect(
+      createFetcher(new AbortController().signal, 1, 0, {
+        httpsOnly: true,
+        onlyOrigin: new URL(start).origin,
+      }).raw(start, options),
+    ).rejects.toThrow('unexpected-origin');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('does not accept truncated HTML as structured merchant evidence', async () => {
     open.mockReturnValueOnce(
       new Response(`<html><p>${'a'.repeat(2 * 1024 * 1024)}</p></html>`, {
