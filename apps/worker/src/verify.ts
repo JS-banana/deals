@@ -194,7 +194,10 @@ export const VOLATILE_FIELDS = [
   'eligibility',
 ] as const satisfies ReadonlyArray<keyof Deal>;
 
-const numericTokens = (text: string) => (text.match(/\d[\d.,]*\d|\d/g) ?? []).sort().join('|');
+// The extractor writes Chinese only. Keep token boundaries, punctuation and ordering:
+// matching amounts or similar-looking words cannot establish the same contract.
+const contractText = (value: unknown) =>
+  (value as { zh: string } | null)?.zh.trim().replace(/[ \t]+/g, ' ') ?? null;
 
 const same = (field: (typeof VOLATILE_FIELDS)[number], a: unknown, b: unknown): boolean => {
   if (field === 'startsAt' || field === 'endsAt') {
@@ -204,14 +207,8 @@ const same = (field: (typeof VOLATILE_FIELDS)[number], a: unknown, b: unknown): 
   }
   if (field === 'benefitSummary' || field === 'howToClaim')
     return (a as { zh?: string } | null)?.zh === (b as { zh?: string } | null)?.zh;
-  if (field === 'terms' || field === 'renewal' || field === 'eligibility') {
-    // Localized text: only the Chinese source counts; English is derived from it.
-    const zh = (v: unknown) => (v as { zh: string } | null)?.zh.trim() ?? null;
-    const [x, y] = [zh(a), zh(b)];
-    if (x === y) return true;
-    // A rewrite that keeps every number is rewording, not a changed fact.
-    return x !== null && y !== null && numericTokens(x) === numericTokens(y);
-  }
+  if (field === 'terms' || field === 'renewal' || field === 'eligibility')
+    return contractText(a) === contractText(b);
   return a === b;
 };
 

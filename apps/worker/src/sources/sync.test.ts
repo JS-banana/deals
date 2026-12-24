@@ -612,6 +612,125 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     },
   );
 
+  it.each([
+    {
+      scenario: 'licence changes',
+      terms: '允许商业使用 Pro 版',
+      pageText: 'Pro licence: Commercial use is allowed.',
+      quote: 'Commercial use is allowed.',
+      files: true,
+    },
+    {
+      scenario: 'spacing only',
+      terms: '仅限个人使用  Pro 版',
+      pageText: 'Pro licence: Personal use only.',
+      quote: 'Personal use only.',
+      files: false,
+    },
+    {
+      scenario: 'quote absent from page',
+      terms: '允许商业使用 Pro 版',
+      pageText: 'Pro licence: Personal use only.',
+      quote: 'Commercial use is allowed.',
+      files: false,
+    },
+    {
+      scenario: 'fetch failed',
+      terms: '允许商业使用 Pro 版',
+      pageText: null,
+      quote: 'Commercial use is allowed.',
+      files: false,
+    },
+  ])('rechecks contract terms: $scenario', async ({ terms, quote, files, pageText }) => {
+    const rollback = new Error('rollback contract fixture');
+    await expect(
+      db.transaction(async (tx) => {
+        const [event] = await tx.select().from(events).where(eq(events.slug, prefix));
+        const merchantUrl = `https://${host}/licence`;
+        const [product] = await tx
+          .insert(products)
+          .values({
+            slug: `${prefix}-licence`,
+            name: 'Contract fixture',
+            category: 'developer',
+            website: merchantUrl,
+            summary: { zh: '开发工具', en: 'Developer tool' },
+          })
+          .returning();
+        if (!product || !event) throw new Error('missing contract fixture');
+        const published = { zh: '仅限个人使用 Pro 版', en: 'Personal use only on Pro.' };
+        const [original] = await tx
+          .insert(deals)
+          .values({
+            productId: product.id,
+            eventId: event.id,
+            status: 'published',
+            plan: { zh: 'Pro 版', en: 'Pro' },
+            discountPercent: 25,
+            terms: published,
+            merchantUrl,
+            checkedOn: calendarDay(new Date()),
+          })
+          .returning();
+        if (!original) throw new Error('missing published offer');
+        await tx
+          .insert(dealVotes)
+          .values({ voterHash: 'contract-test', valid: false, dealId: original.id });
+        const page = vi.fn(async (url: string) => ({
+          ...(await ctx.fetcher.page(url)),
+          ...(pageText === null
+            ? { text: '', status: 503, error: 'http-503', hash: null }
+            : { text: pageText }),
+        }));
+        const reviewLlm = { ...ctx.reviewLlm };
+        const audit = vi.spyOn(reviewLlm, 'json');
+        const testCtx: Ctx = {
+          ...ctx,
+          db: Object.assign(tx, { $client: db.$client }),
+          stats: {},
+          limit: 1,
+          fetcher: { ...ctx.fetcher, page },
+          reviewLlm,
+          extractLlm: {
+            json: async (r) =>
+              r.parse({
+                offerStillValid: true,
+                deal: { terms },
+                evidence: [{ field: 'terms', quote }],
+                confidence: 0.99,
+              }),
+          },
+        };
+        await recheck(testCtx);
+        expect(page).toHaveBeenCalledWith(merchantUrl);
+        expect(testCtx.stats.errors ?? 0).toBe(0);
+        expect(audit).toHaveBeenCalledTimes(files ? 1 : 0);
+        const filed = await tx.select().from(proposals).where(eq(proposals.dealId, original.id));
+        expect(filed).toHaveLength(files ? 1 : 0);
+        if (files) {
+          expect(audit.mock.calls[0]?.[0].user).toContain(quote);
+          expect(filed[0]).toMatchObject({
+            kind: 'update',
+            status: 'pending',
+            snapshotId: expect.any(Number),
+            changes: [{ field: 'terms', before: published, after: { zh: terms, en: '' } }],
+            evidence: [{ field: 'terms', quote, url: merchantUrl }],
+          });
+          const snapshotId = filed[0]?.snapshotId;
+          if (!snapshotId) throw new Error('missing merchant snapshot');
+          const [snap] = await tx
+            .select()
+            .from(pageSnapshots)
+            .where(eq(pageSnapshots.id, snapshotId));
+          expect(snap?.text).toBe(pageText);
+        }
+        const [stillPublished] = await tx.select().from(deals).where(eq(deals.id, original.id));
+        expect(stillPublished?.terms).toEqual(published);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+
   it('watches the last ended offer on its official source page and renews its rank in the same event', async () => {
     const rollback = new Error('rollback renewal fixture');
     await expect(
