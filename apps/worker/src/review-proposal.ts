@@ -37,7 +37,15 @@ export async function reviewProposal(
   }
   const result = await ctx.db.transaction(async (tx) => {
     let dedupeKey = proposal.dedupeKey;
-    if (origin === 'recheck-update' && proposal.dealId && proposal.snapshotId) {
+    // Never version a real auto-transition using a nondeterministic model summary: the legacy
+    // fact key still makes repeated auto-approval/rejection attempts idempotent.
+    if (
+      origin === 'recheck-update' &&
+      decision.action === 'manual_review' &&
+      decision.score !== null &&
+      proposal.dealId &&
+      proposal.snapshotId
+    ) {
       const match = await reconcileRecheck(tx, {
         ...proposal,
         dealId: proposal.dealId,

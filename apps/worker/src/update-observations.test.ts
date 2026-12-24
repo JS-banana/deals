@@ -17,6 +17,7 @@ import {
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { classifyUpdates } from './preview-updates.ts';
 import { checkDeal } from './recheck.ts';
+import { reviewProposal } from './review-proposal.ts';
 import { type Ctx, loadConfig } from './runtime.ts';
 import { sourceHash } from './translate.ts';
 import { provenUpdate, type RecheckDraft } from './update-observations.ts';
@@ -228,6 +229,93 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
     } finally {
       await db.$client.end();
     }
+  });
+  it('preserves the original transition idempotency key for automatic rejection', async () => {
+    const [snap] = await db
+      .insert(pageSnapshots)
+      .values({ ...snapshot, text: quote })
+      .returning();
+    if (!snap) throw new Error('missing snapshot');
+    // A fully evidenced minimal offer with a real renewal claim: no other asserted benefit.
+    const d = draft();
+    const candidate = {
+      ...d,
+      payload: {
+        ...d.payload,
+        deal: {
+          ...d.payload.deal,
+          billing: 'other' as const,
+          existingUsers: false,
+          priceAmount: null,
+          originalAmount: null,
+          currency: null,
+          terms: { zh: '', en: '' },
+        },
+      },
+      dealId: view.id,
+      kind: 'update' as const,
+      reason: 'test',
+      snapshotId: snap.id,
+      dedupeKey: `transition:${slug}`,
+      confidence: 0.97,
+    };
+    let calls = 0;
+    const unexpected = async () => {
+      throw new Error('unexpected IO in review fixture');
+    };
+    const ctx: Ctx = {
+      db,
+      extractLlm: { json: unexpected },
+      translateLlm: { json: unexpected },
+      fetcher: { page: unexpected, raw: unexpected },
+      dryRun: false,
+      job: 'recheck',
+      stats: {},
+      config: loadConfig({ AUTO_REJECT_ENABLED: 'true' }),
+      log: () => {},
+      signal: new AbortController().signal,
+      reviewLlm: {
+        json: async (r) =>
+          r.parse({
+            verdict: 'reject',
+            score: 10,
+            dims: { accuracy: 10, billingAndTerms: 10, relevance: 10, copyQuality: 10 },
+            issues: [],
+            summary: `Reject assessment ${++calls}`,
+          }),
+      },
+    };
+    const first = await reviewProposal(ctx, candidate, quote, 'recheck-update');
+    const second = await reviewProposal(ctx, candidate, quote, 'recheck-update');
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    expect(calls).toBe(2);
+    const [row] = await db
+      .select()
+      .from(proposals)
+      .where(eq(proposals.dedupeKey, candidate.dedupeKey));
+    expect(row?.status).toBe('rejected');
+    if (row) await db.delete(proposals).where(eq(proposals.id, row.id));
+    const held = { ...candidate, dedupeKey: `held:${slug}` };
+    ctx.config = loadConfig({});
+    ctx.reviewLlm = {
+      json: async (r) =>
+        r.parse({
+          verdict: 'approve',
+          score: 98,
+          dims: { accuracy: 98, billingAndTerms: 98, relevance: 98, copyQuality: 98 },
+          issues: [],
+          summary: 'Approve',
+        }),
+    };
+    expect(await reviewProposal(ctx, held, quote, 'recheck-update')).toBe(true);
+    expect(await reviewProposal(ctx, held, quote, 'recheck-update')).toBe(false);
+    const [shadow] = await db
+      .select()
+      .from(proposals)
+      .where(eq(proposals.dedupeKey, held.dedupeKey));
+    expect(shadow).toMatchObject({ status: 'pending', shadowDecision: { action: 'auto_approve' } });
+    if (shadow) await db.delete(proposals).where(eq(proposals.id, shadow.id));
   });
   it('three concurrently audited merchant observations produce one pending decision, failures and conflicts stay separate', async () => {
     const audits = vi.fn();
