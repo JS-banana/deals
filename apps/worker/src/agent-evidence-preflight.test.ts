@@ -60,6 +60,31 @@ it('binds only the exact SKU card, retaining markup role without claiming price 
   );
 });
 
+it('does not manufacture prices or SKU names across markup boundaries', () => {
+  for (const fragment of [
+    '$6<br>8 seats',
+    '<strong>$6</strong><del>8</del> seats',
+    '<span>$6</span><span>8 seats</span>',
+    '$6<span hidden>0</span>8 seats',
+    '$6<span style="display:none">0</span>8 seats',
+  ]) {
+    const report = inspectBlocks(card('Pro', `<p>${fragment}</p>`), 'Pro', [field('$68 seats')]);
+    expect(report.fields[0]?.location, fragment).toBe('not_located');
+  }
+  expect(literal(card('New York An<br>nual', price)).fields[0]?.location).not.toBe('sku_block');
+  const report = inspectBlocks(card('Pro', '<p><strong>$6</strong><del>$8</del></p>'), 'Pro', [
+    field('$6'),
+    field('$8'),
+  ]);
+  expect(report.fields.map((f) => f.element)).toEqual(['strong', 'del']);
+  const prose = inspectBlocks(
+    card('Pro', '<p>Standard <del>$96</del> · Renews at $96/yr</p>'),
+    'Pro',
+    [{ field: 'renewal', quote: 'Standard $96 · Renews at $96/yr' }],
+  );
+  expect(prose.fields[0]?.location).toBe('sku_block');
+});
+
 it('distinguishes identical flattened words when a price moves outside the SKU card', () => {
   const scoped = card(proposal.merchantPlan, price);
   const unscoped = card(proposal.merchantPlan, '') + price;
