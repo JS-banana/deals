@@ -23,7 +23,7 @@ import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import { type Job, saveSnapshot, today } from './runtime.ts';
 import { tierQuote } from './storefront.ts';
 import { bump, errorMessage, sha256 } from './util.ts';
-import { matchesTier, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
+import { matchesTier, missingMerchantEvidence, prepaidTerms, statesOfferEnded } from './verify.ts';
 
 const unconfirmed = '商家域名尚未经独立确认';
 const lizhi = /^https:\/\/lizhi\.shop\/products\/[\w-]+$/;
@@ -68,10 +68,7 @@ function supplementDeadline(p: typeof proposals.$inferSelect, page: Page, now: D
       /Premium NVMe at holiday prices on new servers until (\d{1,2}) Dec (20\d\d)\. Checkout shows what each server renews at\./.exec(
         text,
       );
-    const term =
-      /data-reg=def \$(\d+\.\d{2})\/mo \$(\d+\.\d{2}) per 24 mo \| data-reg=sg \$(\d+\.\d{2})\/mo \$(\d+\.\d{2}) per 24 mo$/.exec(
-        page.prepaid,
-      );
+    const term = prepaidTerms(d, page.prepaid);
     const check = changes.find((c) => c.field === 'checkedOn');
     if (
       !sale ||
@@ -81,11 +78,7 @@ function supplementDeadline(p: typeof proposals.$inferSelect, page: Page, now: D
       d.endsAt ||
       end.after !== d.endsOn ||
       d.merchantUrl !== url ||
-      d.currency !== 'USD' ||
-      d.priceAmount !== Number(term[2]) ||
-      d.billing !== 'other' ||
-      d.plan.zh !== 'Premium NVMe 6 GB · 24 个月预付' ||
-      !d.terms.zh.includes(`US$${term[1]}`) ||
+      !d.terms.zh.includes(`US$${term.monthly}`) ||
       text.split('\n').some((l) => l.length <= 240 && statesOfferEnded(l))
     )
       return;
@@ -96,10 +89,7 @@ function supplementDeadline(p: typeof proposals.$inferSelect, page: Page, now: D
       endsOn > calendarDay(new Date(now.getTime() + 90 * 86400000))
     )
       return;
-    const terms = {
-      zh: `限新购 Premium NVMe 6 GB。华盛顿特区节点须预付 24 个月 US$${term[2]}，月均 US$${term[1]}。新加坡节点同期预付 US$${term[4]}，月均 US$${term[3]}。`,
-      en: '',
-    };
+    const terms = { zh: term.zh, en: '' };
     const deal = dealSchema.parse({ ...d, terms, endsOn, checkedOn: today() });
     const evidence = ['endsOn', 'eligibility', 'renewal'].map((field) => ({
       field,

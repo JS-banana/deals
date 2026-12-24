@@ -616,8 +616,15 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     {
       scenario: 'licence changes',
       terms: '允许商业使用 Pro 版',
-      pageText: 'Pro licence: Commercial use is allowed.',
+      pageText: '25% off Pro licence: Commercial use is allowed.',
       quote: 'Commercial use is allowed.',
+      files: true,
+    },
+    {
+      scenario: 'verbatim evidence contradicts the proposed licence',
+      terms: '允许商业使用 Pro 版',
+      pageText: '25% off Pro licence: Personal use only.',
+      quote: 'Personal use only.',
       files: true,
     },
     {
@@ -690,13 +697,19 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           stats: {},
           limit: 1,
           fetcher: { ...ctx.fetcher, page },
+          config: loadConfig({ AUTO_APPROVE_UPDATE: 'true', AUTO_REJECT_ENABLED: 'true' }),
           reviewLlm,
           extractLlm: {
             json: async (r) =>
               r.parse({
                 offerStillValid: true,
                 deal: { terms },
-                evidence: [{ field: 'terms', quote }],
+                evidence: [
+                  { field: 'terms', quote },
+                  ...(pageText?.includes('25% off')
+                    ? [{ field: 'discountPercent', quote: '25% off' }]
+                    : []),
+                ],
                 confidence: 0.99,
               }),
           },
@@ -714,7 +727,11 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
             status: 'pending',
             snapshotId: expect.any(Number),
             changes: [{ field: 'terms', before: published, after: { zh: terms, en: '' } }],
-            evidence: [{ field: 'terms', quote, url: merchantUrl }],
+            shadowDecision: { action: 'manual_review', issues: ['条款变更需人工核对：terms'] },
+            evidence: [
+              { field: 'terms', quote, url: merchantUrl },
+              { field: 'discountPercent', quote: '25% off', url: merchantUrl },
+            ],
           });
           const snapshotId = filed[0]?.snapshotId;
           if (!snapshotId) throw new Error('missing merchant snapshot');

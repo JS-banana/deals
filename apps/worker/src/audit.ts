@@ -14,6 +14,7 @@ import {
   dropRateAcceptable,
   hasBenefitEvidence,
   missingMerchantEvidence,
+  prepaidTerms,
   statesOfferEnded,
   stripUnverified,
   verifyEvidence,
@@ -92,6 +93,26 @@ export function decideProposal(
     : 'standard';
   const acceptableDrops = dropRateAcceptable(candidate.evidence.length, dropped, tier);
   if (dropped > 0 && !acceptableDrops) issues.push(`${dropped} 条引文未通过原文核验`);
+  // Quoting a clause proves its presence, not the meaning of a free-form rewrite.
+  // Apply the same hold to initial review, replay and automatic rejection.
+  const deal = candidate.payload.deal;
+  const contracts = candidate.changes.filter(({ field }) => {
+    if (field === 'renewal' || field === 'eligibility') return true;
+    if (field !== 'terms') return false;
+    return !candidate.evidence.some(
+      (e) =>
+        e.field === 'terms' &&
+        e.url === merchantUrl &&
+        merchantUrl === deal.merchantUrl &&
+        !deal.terms.en &&
+        pageText.split('\n').includes(e.quote) &&
+        prepaidTerms(deal, e.quote)?.zh === deal.terms.zh,
+    );
+  });
+  if (contracts.length) {
+    issues.push(`条款变更需人工核对：${contracts.map((c) => c.field).join('、')}`);
+    return { action: 'manual_review', score, issues, summary: audit.summary };
+  }
   const rejected = audit.verdict === 'reject' && score < policy.rejectBelow;
   if (
     !dropped &&
@@ -113,7 +134,6 @@ export function decideProposal(
     candidate.confidence >= 0.8 &&
     !audit.issues.length
   ) {
-    const deal = candidate.payload.deal;
     const upstream = { url: deal.sourceUrl ?? merchantUrl, text: upstreamText };
     const quotes = verifyEvidence(candidate.evidence, [merchant, upstream]);
     if (quotes.dropped) {
