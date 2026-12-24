@@ -1,4 +1,5 @@
 import {
+  currentEvent,
   type DealView,
   dealSchema,
   dealState,
@@ -21,7 +22,7 @@ import {
   sql,
 } from '@deals/db';
 import { z } from 'zod';
-import { extractCandidate } from './extract.ts';
+import { extractCandidate, seasonalOffer } from './extract.ts';
 import { zodParse } from './llm.ts';
 import { RECHECK_SYSTEM, recheckUser } from './prompts.ts';
 import { reviewProposal } from './review-proposal.ts';
@@ -114,7 +115,12 @@ function appearsOnPage(field: string, value: unknown, text: string): boolean {
   return true;
 }
 
-async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<void> {
+async function checkDeal(
+  ctx: Ctx,
+  view: DealView,
+  priority: boolean,
+  seasons: Awaited<ReturnType<typeof listEvents>>,
+): Promise<void> {
   const { db, stats } = ctx;
   const day = today();
   const url = view.merchantUrl;
@@ -349,6 +355,32 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
     return observe(before.priceAmount, codePresent);
   }
 
+  // A missing old coupon is a signal, not evidence of expiry. Don't attach a new campaign's
+  // price or instructions to the old coupon, even if the extractor omitted the new code.
+  const now = new Date();
+  if (
+    before.code &&
+    (codePresent === false || accepted.code) &&
+    seasons.some((e) => e.id === view.event.id && eventPhase(e, now) === 'ended')
+  ) {
+    const season = currentEvent(seasons, now);
+    if (
+      codePresent === false &&
+      typeof accepted.discountPercent === 'number' &&
+      season?.kind === 'seasonal' &&
+      eventPhase(season, now) === 'live'
+    ) {
+      const fresh = await seasonalOffer(ctx, view, season.slug, page, accepted.discountPercent);
+      if (fresh && (!accepted.code || accepted.code === fresh.payload.deal.code)) {
+        await fileCampaignSwitch(ctx, view.id, fresh, page.text, snapshotId);
+        return observe(before.priceAmount, codePresent);
+      }
+    }
+    if (codePresent === false) await flag('code-missing', `页面不再出现优惠码 ${before.code}`);
+    else await flag('campaign-change', '旧专题优惠码或适用活动发生变化，需单独核实', kept);
+    return observe(before.priceAmount, codePresent);
+  }
+
   const valid = dealSchema.safeParse({ ...proposed.deal, checkedOn: day });
   if (!valid.success) {
     ctx.log(
@@ -366,6 +398,53 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
     `update:${view.id}:${sha256(JSON.stringify(proposed.changes)).slice(0, 12)}`,
   );
   return observe(observedPrice, codePresent);
+}
+
+async function fileCampaignSwitch(
+  ctx: Ctx,
+  oldId: number,
+  fresh: NonNullable<Awaited<ReturnType<typeof seasonalOffer>>>,
+  pageText: string,
+  snapshotId: number | null,
+) {
+  const { db, stats } = ctx;
+  const { product, event, deal } = fresh.payload;
+  const dedupeKey = `create:${event}:${product.slug}:${deal.offerKey}`;
+  // Manual drafts may use a different dedupe key. Don't collapse sibling plans sharing a coupon.
+  const pending = await db
+    .select({ payload: proposals.payload })
+    .from(proposals)
+    .where(
+      and(
+        eq(proposals.kind, 'create'),
+        eq(proposals.status, 'pending'),
+        sql`${proposals.payload}->>'event' = ${event} and ${proposals.payload}->'product'->>'slug' = ${product.slug}`,
+      ),
+    );
+  const published = await listDeals(db, { productSlug: product.slug, eventSlug: event });
+  const sameOffer = (d: typeof deal) =>
+    d.offerKey === deal.offerKey ||
+    (d.code === deal.code &&
+      d.billing === deal.billing &&
+      d.offerType === deal.offerType &&
+      d.plan.zh === deal.plan.zh);
+  if (pending.some((p) => p.payload && sameOffer(p.payload.deal)) || published.some(sameOffer)) {
+    bump(stats, 'duplicates');
+  } else {
+    const filed = await reviewProposal(
+      ctx,
+      {
+        ...fresh,
+        kind: 'create',
+        snapshotId,
+        dedupeKey,
+        sourceRef: fresh.auditInputs.merchantUrl,
+        reason: `跨专题优惠码切换（原报价 #${oldId}）`,
+      },
+      pageText,
+    );
+    bump(stats, filed ? 'proposals' : 'duplicates');
+  }
 }
 
 const COMMUNITY_WATCH_HOSTS = new Set([
@@ -476,7 +555,7 @@ export const recheck: Job = async (ctx) => {
     batch,
     3,
     ctx.signal,
-    (deal) => checkDeal(ctx, deal, priority.has(deal.id)),
+    (deal) => checkDeal(ctx, deal, priority.has(deal.id), events),
     (deal, error) => {
       bump(ctx.stats, 'errors');
       ctx.log(`${deal.product.name}: ${errorMessage(error)}`);

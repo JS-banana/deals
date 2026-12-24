@@ -32,6 +32,7 @@ import {
 import { bump, sha256 } from './util.ts';
 import {
   checkDates,
+  codeAppears,
   dropRateAcceptable,
   missingMerchantEvidence,
   pickEvent,
@@ -415,7 +416,13 @@ export async function extractCandidate(
 
 // An old update is only a pointer to the product. Re-extract the current
 // campaign from the merchant alone, never carry over a past code or card note.
-export async function seasonalOffer(ctx: Ctx, old: DealView, event: string, page: Page) {
+export async function seasonalOffer(
+  ctx: Ctx,
+  old: DealView,
+  event: string,
+  page: Page,
+  switchDiscount?: number,
+) {
   const { url, text } = page;
   const host = hostOf(url);
   const apple = /^https:\/\/apps\.apple\.com\/app\/[^/]+\/(id\d+)$/.exec(old.merchantUrl);
@@ -449,11 +456,10 @@ export async function seasonalOffer(ctx: Ctx, old: DealView, event: string, page
     result.skip ||
     !draft ||
     !['discount', 'lifetime'].includes(draft.offerType) ||
-    !draft.endsOn ||
     draft.billing !== old.billing ||
-    !old.endsOn ||
-    draft.endsOn <= old.endsOn ||
-    draft.endsOn > calendarDay(new Date(Date.now() + 90 * 86400000))
+    (switchDiscount === undefined &&
+      (!draft.endsOn || !old.endsOn || draft.endsOn <= old.endsOn)) ||
+    (draft.endsOn && draft.endsOn > calendarDay(new Date(Date.now() + 90 * 86400000)))
   )
     return;
   const plan = old.plan.zh.split(/[ ·]/)[0];
@@ -487,6 +493,45 @@ export async function seasonalOffer(ctx: Ctx, old: DealView, event: string, page
   if (dropped || !kept.length) {
     ctx.log(`#${old.id} merchant quotes rejected: ${dropped}`);
     return;
+  }
+  // A different coupon and discount can identify a new campaign even without dates.
+  // Require both on the same merchant line. Never reuse the old deal or auto-approve this route.
+  const notes: string[] = [];
+  if (switchDiscount !== undefined) {
+    const code = deal.code;
+    const oldCode = old.code;
+    const copy = [
+      deal.plan,
+      deal.terms,
+      deal.howToClaim,
+      deal.eligibility,
+      deal.renewal,
+      deal.cardNote,
+    ];
+    if (
+      !oldCode ||
+      !code ||
+      codeAppears(oldCode, text) ||
+      copy.some((value) => value && codeAppears(oldCode, value.zh)) ||
+      deal.offerType !== old.offerType ||
+      deal.discountPercent !== switchDiscount ||
+      !label ||
+      !codeAppears(label, old.plan.zh) ||
+      !codeAppears(label, deal.plan.zh)
+    )
+      return;
+    const lines = text
+      .split('\n')
+      .filter(
+        (line) =>
+          line.length <= 240 &&
+          codeAppears(code, line, true) &&
+          (codeAppears(label, line) || /\b(?:every|all) plans?\b/i.test(line)),
+      );
+    const scoped = kept.filter((e) => lines.some((line) => line.includes(e.quote)));
+    const gaps = missingMerchantEvidence(deal, [], scoped, page);
+    if (gaps.includes('code') || gaps.includes('discountPercent')) return;
+    notes.push(`跨专题新优惠，需人工确认活动、档位及期限（原报价 #${old.id}）`);
   }
   if (
     url === 'https://claudekit.app/pricing' &&
@@ -528,6 +573,6 @@ export async function seasonalOffer(ctx: Ctx, old: DealView, event: string, page
     changes: [],
     evidence: kept,
     confidence: result.confidence,
-    auditInputs: { merchantUrl: url, upstreamText: '', dropped, notes: [] },
+    auditInputs: { merchantUrl: url, upstreamText: '', dropped, notes },
   };
 }

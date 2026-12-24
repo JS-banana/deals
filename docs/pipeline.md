@@ -84,7 +84,9 @@ Humble Bundle 的销售页若只剩明确的起止日期和结束声明，且销
 
 xCloud 的 Premium NVMe 6 GB 方案同样先用 `refresh-deadlines --ids 12 --dry-run`。按默认选中地区和新加坡分别核对 24 个月预付总价与月均价。仅在默认价未变、截止日进一步延长时，另提更新稿补充地区条款。正式执行同时设置 `AUTO_APPROVE_UPDATE=true AUTO_REJECT_ENABLED=true`，不启用新增。更新稿审批成功才关闭旧稿。
 
-跨专题续期先运行 `pnpm worker refresh-renewals --ids 12,13 --dry-run`。旧提案用于定位原产品、档位和计费方式，不作为现行优惠依据。仅处理旧专题和公开报价都已结束、拟议截止日仍有效、当前没有同产品或同链接在售报价的记录。按官网重新提取并核对档位、代码、实付金额、截止日和资格。明确新活动和旧历史记录的区别后，仅对试跑通过的 ID 执行 `AUTO_APPROVE_CREATE=true AUTO_REJECT_ENABLED=true pnpm worker refresh-renewals --ids 12,13`。正式执行重新抓取和审校，在当前专题新建报价并关闭选定旧提案，保留旧专题的原价和原截止日。每批结束后运行 `pnpm worker translate` 并验证中英文详情。
+跨专题换码：若原专题已结束、报价仍在复查范围内，旧码消失或被替换时，不把新活动的变更写回旧报价。仅在旧码消失且折扣百分比改变时，`recheck` 才尝试从当前商家页重新抽取。要求当前季节专题在进行中、原档位和计费方式一致、新码与折扣有对应的同档或全方案原文。与已发布和待审报价去重后，单独提交待人工核对的新增提案；未知截止日留空。旧码消失不代表旧报价已结束。
+
+有明确延期日期的跨专题续期先运行 `pnpm worker refresh-renewals --ids 12,13 --dry-run`。旧提案用于定位原产品、档位和计费方式，不作为现行优惠依据。仅处理旧专题和公开报价都已结束、拟议截止日仍有效、当前没有同产品或同链接在售报价的记录。按官网重新提取并核对档位、代码、实付金额、截止日和资格。明确新活动和旧历史记录的区别后，仅对试跑通过的 ID 执行 `AUTO_APPROVE_CREATE=true AUTO_REJECT_ENABLED=true pnpm worker refresh-renewals --ids 12,13`。正式执行重新抓取和审校，在当前专题新建报价并关闭选定旧提案，保留旧专题的原价和原截止日。每批结束后运行 `pnpm worker translate` 并验证中英文详情。
 
 `recheck` 先复查常规报价，再用 `--limit` 的剩余额度跟进未结束季节活动中已发布报价全部结束的精选产品（`rank <= 50`）。复查最近结束的一笔对应的官方页，续期以原活动的新增提案提交。AI 新报价沿用同产品同活动中小于 1000 的最低排名。统计见 `renewalChecked` 和 `renewalProposals`。
 
