@@ -9,6 +9,7 @@ export async function pruneSnapshots(
   if (!Number.isInteger(keepDays) || keepDays < 1) throw new Error('invalid retention period');
   const eligible = sql`text is not null and fetched_at < now() - make_interval(days => ${keepDays}::int)
     and not exists (select 1 from proposals p where p.snapshot_id = page_snapshots.id)
+    and not exists (select 1 from update_observations o where o.snapshot_id = page_snapshots.id)
     and not exists (select 1 from proposals p where p.shadow_decision #>> '{supplement,snapshotId}' = page_snapshots.id::text)
     and exists (select 1 from page_snapshots newer where newer.url = page_snapshots.url
       and (newer.fetched_at, newer.id) > (page_snapshots.fetched_at, page_snapshots.id))`;

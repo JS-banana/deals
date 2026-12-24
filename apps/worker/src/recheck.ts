@@ -114,7 +114,7 @@ function appearsOnPage(field: string, value: unknown, text: string): boolean {
   return true;
 }
 
-async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<void> {
+export async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<void> {
   const { db, stats } = ctx;
   const day = today();
   const url = view.merchantUrl;
@@ -292,6 +292,7 @@ async function checkDeal(ctx: Ctx, view: DealView, priority: boolean): Promise<v
         sourceRef: page.url,
       },
       page.text,
+      dedupeKey.startsWith('update:') ? 'recheck-update' : undefined,
     );
     bump(stats, filed ? 'proposals' : 'duplicates');
   };

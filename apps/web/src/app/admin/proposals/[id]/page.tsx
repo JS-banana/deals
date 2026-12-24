@@ -23,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { getDealWithRefs, getProposal } from '../../queries';
+import { getDealWithRefs, getProposal, recentUpdateObservations } from '../../queries';
 
 export const metadata = { title: '提案详情' };
 
@@ -38,6 +38,7 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
   const { kind, payload, changes } = proposal;
   const supplement = proposal.shadowDecision?.supplement;
   const evidence = supplement?.evidence ?? proposal.evidence;
+  const observations = kind === 'update' ? await recentUpdateObservations(id) : [];
   const pending = proposal.status === 'pending';
   const title = payload?.product.name ?? current?.product.name ?? `提案 #${id}`;
   const badge = KIND_BADGE[kind];
@@ -150,6 +151,40 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
               </Table>
             </div>
           )}
+        </section>
+      )}
+
+      {observations.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="font-medium">同一待审事项的复查记录</h2>
+          <p className="text-sm text-muted-foreground">
+            原稿和审批依据未被改写。以下最多显示最近 20 次独立观察。
+          </p>
+          {observations.map((o) => (
+            <details key={o.snapshotId} className="rounded-xl border p-3 text-sm">
+              <summary>
+                快照 #{o.snapshotId} · {fmtTime(o.at)} ·{' '}
+                {o.changes
+                  .filter((c) => c.field !== 'checkedOn')
+                  .map((c) => c.field)
+                  .join('、')}
+              </summary>
+              <p className="mt-2">{o.decision.summary}</p>
+              {o.decision.issues.length > 0 && <p>{o.decision.issues.join('；')}</p>}
+              {o.changes.map((c) => (
+                <p key={c.field}>
+                  {c.field}：<Value value={c.after} />
+                </p>
+              ))}
+              <ul>
+                {o.evidence.map((e) => (
+                  <li key={JSON.stringify(e)}>
+                    {e.field}：{e.quote}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
         </section>
       )}
 

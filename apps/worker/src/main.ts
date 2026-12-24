@@ -7,6 +7,7 @@ import { importSignals } from './import-signals.ts';
 import { indexNow } from './indexnow.ts';
 import { logos } from './logos.ts';
 import { digest, notifyOffers } from './notify.ts';
+import { previewUpdates } from './preview-updates.ts';
 import { prune } from './prune.ts';
 import { recheck } from './recheck.ts';
 import { refreshBundles } from './refresh-bundles.ts';
@@ -25,6 +26,7 @@ const JOBS: Record<string, Job> = {
   'refresh-deadlines': refreshBundles,
   'refresh-renewals': refreshBundles,
   'close-stale': closeStale,
+  'preview-updates': previewUpdates,
   'import-signals': importSignals,
   logos,
   'sync-upstream': syncSources('upstream'),
@@ -38,6 +40,7 @@ const JOBS: Record<string, Job> = {
 };
 
 const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|review-agent-proposals|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+  preview-updates (always read-only; grouped equivalents, conflicting scalars, expiry candidates, unknowns)
   close-stale --dry-run | close-stale --ids 12,13
   revise-pending --ids 12,13 [--dry-run]
   refresh-renewals --ids 12,13 [--dry-run]
@@ -179,7 +182,8 @@ try {
   const { name, options } = parseArgs(process.argv.slice(2));
   if (!name) throw new Error(USAGE);
   // The evaluation only reports; it never records a run or writes fields.
-  if (name === 'translate-eval' || name === 'audit-eval') options.dryRun = true;
+  if (name === 'preview-updates' || name === 'translate-eval' || name === 'audit-eval')
+    options.dryRun = true;
   const rt = createRuntime(controller.signal);
   try {
     if (name === 'review-agent-proposals') {

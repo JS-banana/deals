@@ -29,6 +29,13 @@
       "when": 1795322481719,
       "tag": "0003_last_captain_cross",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798092861564,
+      "tag": "0004_sudden_network",
+      "breakpoints": true
     }
   ]
 }
