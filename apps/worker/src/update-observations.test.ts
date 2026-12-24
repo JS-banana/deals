@@ -77,7 +77,7 @@ function need<T>(value: T | undefined): T {
 }
 const draft = (variant = 0): RecheckDraft => ({
   sourceRef: url,
-  confidence: 0.95,
+  confidence: 0.97,
   payload: {
     product,
     event: slug,
@@ -106,6 +106,9 @@ const snapshot = {
 
 it('matches the three bilingual #986 diffs with unchanged scoped evidence, not arbitrary paraphrases', () => {
   expect(new Set(wordings.map((_, i) => provenUpdate(draft(i), snapshot))).size).toBe(1);
+  const stored = draft();
+  stored.confidence = Math.fround(0.97);
+  expect(provenUpdate(stored, snapshot)).toBe(provenUpdate(draft(), snapshot));
   const id = provenUpdate(draft(), snapshot);
   expect(id).not.toBe(null);
   for (const text of [
@@ -256,7 +259,7 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
           json: async (r) =>
             r.parse({
               offerStillValid: true,
-              confidence: 0.95,
+              confidence: 0.97,
               deal: { renewal: need(wordings[i % 3]).zh },
               evidence: [{ field: 'renewal', quote }],
             }),

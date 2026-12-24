@@ -154,7 +154,7 @@ function updateIdentity(draft: RecheckDraft, snapshot: Snapshot, fieldOnly: bool
   if (evidence.includes(null)) return null;
   return stable({
     evidence,
-    confidence: fieldOnly ? undefined : draft.confidence,
+    confidence: fieldOnly ? undefined : Math.fround(draft.confidence),
     summary: fieldOnly ? undefined : decision.summary,
     product: payload.product,
     event: payload.event,
@@ -203,7 +203,7 @@ export async function reconcileRecheck(
       evidence: draft.evidence,
       auditInputs: draft.auditInputs,
       decision: draft.shadowDecision,
-      confidence: draft.confidence,
+      confidence: Math.fround(draft.confidence),
       hash: snapshot.contentHash,
     }),
   )}`;
@@ -261,7 +261,16 @@ export async function reconcileRecheck(
       !isDeepStrictEqual(toDeal(live), baseDeal(draft))
     )
       break;
-    if (p.snapshotId !== draft.snapshotId) {
+    if (p.snapshotId === draft.snapshotId) {
+      // A single capture can be reinterpreted. A second wording on that *same* snapshot
+      // is a version, not an unrecorded observation of a different fetch.
+      if (
+        !isDeepStrictEqual(p.changes, draft.changes) ||
+        !isDeepStrictEqual(p.evidence, draft.evidence) ||
+        !isDeepStrictEqual(p.shadowDecision, draft.shadowDecision)
+      )
+        return { observed: false, key };
+    } else {
       const receipt = {
         proposalId: p.id,
         snapshotId: draft.snapshotId,
@@ -281,7 +290,14 @@ export async function reconcileRecheck(
           .select()
           .from(updateObservations)
           .where(eq(updateObservations.snapshotId, draft.snapshotId));
-        if (!isDeepStrictEqual(existing, receipt)) return { observed: false, key };
+        if (
+          !existing ||
+          !isDeepStrictEqual(
+            { ...existing, confidence: Math.fround(existing.confidence) },
+            { ...receipt, confidence: Math.fround(receipt.confidence) },
+          )
+        )
+          return { observed: false, key };
       }
     }
     return { observed: true, key };
