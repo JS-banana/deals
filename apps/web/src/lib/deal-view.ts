@@ -152,7 +152,7 @@ export interface PriceParts {
 
 /**
  * Price, billing unit, struck-through original price and the discount chip text. The unit is dropped
- * when the plan shown beside the price already says it ("Plus 买断" next to "€29.40 买断").
+ * when the plan shown beside the price already says it (e.g. "Plus 一次性付费" next to "€29.40 一次性付费").
  */
 export function priceParts(d: DealView, locale: Locale, t: T): PriceParts {
   const money = (amount: number | null) =>
