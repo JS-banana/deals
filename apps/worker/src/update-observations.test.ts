@@ -231,9 +231,10 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
     }
   });
   it('preserves the original transition idempotency key for automatic rejection', async () => {
+    const pageText = `20% off\n${quote}`;
     const [snap] = await db
       .insert(pageSnapshots)
-      .values({ ...snapshot, text: quote })
+      .values({ ...snapshot, text: pageText })
       .returning();
     if (!snap) throw new Error('missing snapshot');
     // A fully evidenced minimal offer with a real renewal claim: no other asserted benefit.
@@ -249,9 +250,10 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
           priceAmount: null,
           originalAmount: null,
           currency: null,
-          terms: { zh: '', en: '' },
+          discountPercent: 20,
         },
       },
+      evidence: [...d.evidence, { field: 'discountPercent', quote: '20% off', url }],
       dealId: view.id,
       kind: 'update' as const,
       reason: 'test',
@@ -285,8 +287,8 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
           }),
       },
     };
-    const first = await reviewProposal(ctx, candidate, quote, 'recheck-update');
-    const second = await reviewProposal(ctx, candidate, quote, 'recheck-update');
+    const first = await reviewProposal(ctx, candidate, pageText, 'recheck-update');
+    const second = await reviewProposal(ctx, candidate, pageText, 'recheck-update');
     expect(first).toBe(true);
     expect(second).toBe(false);
     expect(calls).toBe(2);
@@ -308,8 +310,8 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
           summary: 'Approve',
         }),
     };
-    expect(await reviewProposal(ctx, held, quote, 'recheck-update')).toBe(true);
-    expect(await reviewProposal(ctx, held, quote, 'recheck-update')).toBe(false);
+    expect(await reviewProposal(ctx, held, pageText, 'recheck-update')).toBe(true);
+    expect(await reviewProposal(ctx, held, pageText, 'recheck-update')).toBe(false);
     const [shadow] = await db
       .select()
       .from(proposals)
@@ -412,7 +414,7 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
     expect(audits).toHaveBeenCalledTimes(4);
     expect(await queue()).toHaveLength(1);
     // A price edit between capture and persistence invalidates reuse even if the reviewer agrees.
-    await db.update(deals).set({ priceAmount: 129 }).where(eq(deals.id, view.id));
+    await db.update(deals).set({ priceAmount: 79 }).where(eq(deals.id, view.id));
     await check(4);
     expect(await queue()).toHaveLength(2);
     expect(await receipts()).toHaveLength(3);
