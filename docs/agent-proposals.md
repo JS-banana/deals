@@ -196,3 +196,31 @@ V1 仅识别有限的中英文句式，不具备通用 DOM 价格卡解析能力
 2. **真实并行影子验收**：用已留档真实样本及新的小批次（不同语言、地区、产品、价格形式、反例），保存回执，逐个人工核查拟通过和被拦截的真实原因，记录调用次数、费用、重复及错放。与现有流程比较相同样本；未完成的待审不是拒绝。不要使用生产数据进行写入测试。
 3. **后续单独 PR**：如需持久化，引入与常规自动审批隔离的影子记录存储及入库状态机，保存不可变提交、抓取快照、独立权威链接凭证、模型审校输入和结果；鉴权、幂等、并发锁和 CAS 均需验证。精确修订旧稿时，保留旧稿直到新稿实际批准；此事务未实现前不得关闭旧稿。不能只在执行时关闭自动审批然后把普通待审稿写进现有队列，因为未来 `review-pending` 仍可能自动审批该记录。
 4. 持久化、审核反馈与自动化接入验收后再讨论受控发布；优先迭代真正的验证瓶颈（保留 DOM 价格角色、产品级身份证据、细粒度档位语义）。现有审批事务、来源信任和生产计划任务均不变；上线需另行明确授权。
+
+## 可选：先定位证据，再提交审核
+
+`inspect-agent-evidence` 用来回答两个窄问题：**指定原文究竟出现在商品页还是活动页？它和指定 SKU 是否在同一个可识别的 HTML 区块？** 这是研究命令，不是另一个审核器。它不要求数据库或模型密钥，不接入定时任务、原生提取、审校或发布。未核对身份、活动有效期、币种、金额语义、适用资格及与其他报价的冲突。
+
+输入是一个不超过 64 KiB 的 JSON 文件（不是 JSONL）：必填 `proposal` 是上文 V1 提案；可选 `campaign` 包含一个不同的同源 HTTPS 活动页和 1–40 条属于它的引文。对于已有的单条 V1 文件可以这样试跑：
+
+```sh
+umask 077
+jq -s 'if length == 1 then {proposal: .[0]} else error("expected one proposal") end' one.jsonl > inspect.json
+# 按需加入活动页；这里的 URL 和短引文是示例，须替换成商家真实原文。
+jq '. + {campaign:{url:"https://example.com/holiday", evidence:[{field:"code",quote:"WINTER"}]}}' inspect.json > inspect-campaign.json
+node apps/worker/src/main.ts inspect-agent-evidence --file inspect-campaign.json > receipt.json
+jq '.documents[] | {role, finalUrl, status, error, fields}' receipt.json
+```
+
+- 只请求 `proposal.merchantUrl` 及显式指定的 `campaign.url`；不会补抓 `sourceUrl`、`identity` 或购买链接。来源页和活动页即使是同一 URL，也必须以活动页角色独立请求，不能复用发现文本。保留请求查询参数，去掉不随 HTTP 请求发送的 fragment。仅 fragment 或跟踪参数不同的同一页不可充当第二份文档。
+- 复用 Worker 公网地址校验及安全连接，每一跳限同一 HTTPS origin（包含端口）。不接受跨域含授权经销商、共享店铺或跳到其他主机的结账页；整包同源仅是访问限制，不是身份验证。每次最多两份文档，每份 2 MiB，20 秒超时；非 200、错误 MIME、截断、重复最终 URL 等都不提供字段凭证。
+- `product_plan` 和 `campaign` 分别返回请求/最终 URL、状态、时间、响应体 SHA-256、版本化结构摘要及字段定位。摘要不是存储快照或审查签名。两页不拼文本，同页命中不代表另一页的证据。回执含原文及完整 URL（可能含营销参数），保存在本地运营目录，不上公开日志或 Git。
+- 只在静态 HTML 的一个文本元素中匹配整段逐字引文（合并空白、区分大小写），按准确 SKU 标题匹配单标题 `article` 或非合并表格的 `th[scope=row]` 行。不加载 JS、外部 CSS、浏览器控件或登录态。无支持结构/嵌套含糊、纯文本或 JS 商店可能无法定位。不能把结果解释为浏览器可见性或实际结账证明。
+- `sku_block` = 该引文在目标区块内；看 `element` 区分 `del`、`strong` 等原始 HTML 标签。标签、原文和 SKU 的共现不验证金额种类或条款适用性；同一引文可能也在其他区块（`matchedBlocks`、`alsoUnscoped`）。`other_block` = 只在其他可识别区块命中或同时在无归属区域命中；`page_only` = 页面定位但未建立目标 SKU 范围；`ambiguous_sku` = SKU 标签不唯一；`not_located` = 未找到支持的完整文字单元；`unavailable` = 此页未取得可用响应。不要用“全站通用”替代未建立的归属。
+- `fetchOutcome=complete` 仅代表所有指定页面均成功检查；引文全未命中也可以是 complete。关键字段缺失时需要换成具体活动页、补全 SKU/原文或手动核查。抓取不完整时仍返回 JSON（`incomplete`，退出码 1）；非法输入退出码 1。无论有多少 `sku_block`，都是 `decision=not_reviewed`、`identity=not_checked`，不写任何内容。结构有变可比较两次回执的 `structureHash`；报价上下文不应沿用旧哈希。
+
+### 验证与下一阶段边界
+
+回归包含“展平后文字相同，价格由卡内移至卡外”、兄弟 SKU 的价格、重复 SKU、隐藏元素、多个标题、合并行、失效/截断响应、跨主机、同一最终页、同一文字同时命中多个区块，以及活动引文不能填补产品页等反例。见 [测试](../apps/worker/src/agent-evidence-preflight.test.ts)。真实商家会更新；单次命中不推断通过率或下一批产出。
+
+接入 #36/#38 前仍需：在原生 import/triage 保留有角色的页面候选和领取入口；使用同一结构观察器重抓并保存每份文档的 snapshotId/最终 URL；在确定性验证和审校端逐字段消耗对应来源，不跨 SKU/币种/活动拼接；补齐可信产品身份、全局条款适用性与冲突检查。最后用同批（含已知商品、新商品、错档、过期活动、跨域店）比较结构化和原生路径后，才能考虑改变生产行为。这些不由本命令完成。
