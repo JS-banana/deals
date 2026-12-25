@@ -20,6 +20,8 @@ import {
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeStale, staleReason } from '../close-stale.ts';
 import { extractCandidate, offerKeyFor } from '../extract.ts';
+import * as http from '../fetcher.ts';
+import { parseSignalRow } from '../import-signals.ts';
 import type { Llm } from '../llm.ts';
 import { pruneSnapshots } from '../prune.ts';
 import { recheck } from '../recheck.ts';
@@ -180,6 +182,159 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
   }
   const filed = () =>
     db.select().from(proposals).where(sql`payload->'product'->>'slug' = ${prefix}`);
+
+  it('previews both submitted pages without promoting alternate quotes or changing the queue', async () => {
+    const rollback = new Error('rollback route preview');
+    const selected = `https://${host}/pricing`;
+    const other = `https://${host}/winter`;
+    const source = {
+      id: 'agent-collected',
+      type: 'user_tip',
+      enabled: true,
+      target: '',
+      quota: 4,
+    } as const;
+    const raw = vi.fn(async (url: string) => ({
+      url,
+      status: 200,
+      contentType: 'text/html',
+      truncated: false,
+      body: Buffer.from(
+        url === selected ? '<article><h2>Pro</h2><p>$99</p></article>' : '<p>WINTER26</p>',
+      ),
+    }));
+    const factory = vi.spyOn(http, 'createFetcher').mockReturnValue({ ...ctx.fetcher, raw });
+    try {
+      await expect(
+        db.transaction(async (tx) => {
+          // Other suites import agent-collected rows concurrently. Isolate this fixed queue until rollback.
+          await tx.execute(sql`lock table raw_signals in share row exclusive mode`);
+          await tx.delete(rawSignals).where(eq(rawSignals.sourceId, source.id));
+          const log = vi.fn();
+          const testCtx: Ctx = {
+            ...ctx,
+            db: Object.assign(tx, { $client: db.$client }),
+            dryRun: true,
+            stats: {},
+            log,
+            fetcher: {
+              ...ctx.fetcher,
+              page: async (url) => ({ ...(await ctx.fetcher.page(url)), text: 'Pro now $99' }),
+            },
+            extractLlm: {
+              json: async (r) =>
+                r.parse(
+                  r.system.startsWith('Classify')
+                    ? {
+                        results: JSON.parse(r.user).map(({ id }: { id: number }) => ({
+                          id,
+                          isDeal: true,
+                          productName: prefix,
+                          offerType: 'discount',
+                          merchantUrl: selected,
+                        })),
+                      }
+                    : {
+                        product: { summary: '工具', category: 'developer' },
+                        deal: {
+                          plan: 'Pro',
+                          merchantPlan: 'Pro',
+                          billing: 'other',
+                          terms: '输入 WINTER26',
+                          priceAmount: 99,
+                          currency: 'USD',
+                          code: 'WINTER26',
+                        },
+                        evidence: [
+                          { field: 'priceAmount', quote: '$99' },
+                          { field: 'code', quote: 'WINTER26' },
+                        ],
+                        confidence: 0.99,
+                      },
+                ),
+            },
+          };
+          const inputs = [
+            [selected, other],
+            [other, selected],
+            [selected, 'https://different.example/sale'],
+            [selected],
+          ];
+          for (const [i, merchantUrls] of inputs.entries()) {
+            await tx.insert(rawSignals).values(
+              parseSignalRow(
+                JSON.stringify({
+                  source: 'test',
+                  sourceUrl: `https://discovery.example/${i}`,
+                  merchantUrls,
+                  title: prefix,
+                  quote: 'WINTER26',
+                }),
+              ),
+            );
+          }
+          const catalog = await loadCatalog(testCtx);
+          catalog.events = catalog.events.filter((e) => e.slug === prefix);
+          await syncSource(testCtx, source, catalog);
+          expect(testCtx.stats).toMatchObject({
+            'routePreview:compared': 2,
+            'routePreview:different-origin': 1,
+            'shadow:manual_review': 4,
+          });
+          expect(factory).toHaveBeenCalledWith(testCtx.signal, 1, 1000, {
+            httpsOnly: true,
+            onlyOrigin: `https://${host}`,
+          });
+          expect(raw.mock.calls.map(([url]) => url)).toEqual([selected, other, selected, other]);
+          const previews = log.mock.calls
+            .map(([line]) => String(line).split('route-preview ')[1])
+            .filter(Boolean);
+          expect(previews.join()).not.toMatch(/WINTER26|https:|\$99/);
+          for (const index of [0, 1])
+            expect(JSON.parse(previews[index] ?? '{}')).toMatchObject({
+              selectedIndex: index,
+              alternateOnly: ['code'],
+              documents: [
+                {
+                  role: 'selected',
+                  fields: [
+                    ['priceAmount', 'sku_block'],
+                    ['code', 'not_located'],
+                  ],
+                },
+                {
+                  role: 'alternate',
+                  fields: [
+                    ['priceAmount', 'not_located'],
+                    ['code', 'page_only'],
+                  ],
+                },
+              ],
+            });
+          const queue = await tx
+            .select()
+            .from(rawSignals)
+            .where(eq(rawSignals.sourceId, source.id));
+          expect(queue.every((row) => !row.processedAt && !row.attempts)).toBe(true);
+          expect(
+            await tx.select().from(pageSnapshots).where(eq(pageSnapshots.url, selected)),
+          ).toHaveLength(0);
+          await syncSource({ ...testCtx, dryRun: false, limit: 1 }, source, catalog);
+          expect(raw).toHaveBeenCalledTimes(4);
+          const [draft] = await tx
+            .select()
+            .from(proposals)
+            .where(eq(proposals.sourceRef, 'https://discovery.example/0'));
+          expect(draft?.evidence.find((e) => e.field === 'code')?.url).toBe(
+            'https://discovery.example/0',
+          );
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      factory.mockRestore();
+    }
+  });
 
   describe('legacy GitHub cursor migration', () => {
     const source = { ...github, id: 'github-bfcm' };
