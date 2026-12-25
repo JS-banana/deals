@@ -1127,6 +1127,171 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     ).rejects.toBe(rollback);
   });
 
+  it.each([
+    { sale: 'Holiday Sale: 30% off Pro with code HOLIDAY26', creates: true },
+    { sale: '20% off Pro with code HOLIDAY26\n30% off Team', creates: false },
+    { sale: '30% off Team with code HOLIDAY26\nRegular Pro', creates: false },
+    { sale: '30% off Pro without a coupon', creates: false },
+  ])(
+    'keeps an undated campaign separate from the historical coupon: $sale',
+    async ({ sale, creates }) => {
+      const rollback = new Error('rollback undated campaign');
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`select pg_advisory_xact_lock(918273)`);
+          const day = (n: number) => calendarDay(new Date(Date.now() + n * 86400000));
+          const [past, current] = await tx
+            .insert(events)
+            .values(
+              ['past', 'live'].map((name, i) => ({
+                slug: `${prefix}-${name}`,
+                kind: 'seasonal' as const,
+                name: { zh: name, en: name },
+                tagline: { zh: name, en: name },
+                startsOn: day(i ? -3 : -30),
+                endsOn: day(i ? 10 : -5),
+                featured: i === 1,
+              })),
+            )
+            .returning();
+          const [product] = await tx
+            .insert(products)
+            .values({
+              name: prefix,
+              slug: `${prefix}-switch`,
+              website: `https://${host}`,
+              category: 'developer',
+              summary: { zh: '工具', en: 'Tool' },
+            })
+            .returning();
+          if (!past || !current || !product) throw new Error('missing season fixture');
+          const merchantUrl = `https://${host}/pricing`;
+          const [old] = await tx
+            .insert(deals)
+            .values({
+              productId: product.id,
+              eventId: past.id,
+              status: 'published',
+              merchantUrl,
+              plan: { zh: 'Pro 版', en: 'Pro' },
+              checkedOn: day(-12),
+              discountPercent: 40,
+              code: 'BFCM26',
+              terms: { zh: '使用 BFCM26', en: '' },
+            })
+            .returning();
+          if (!old) throw new Error('missing published deal');
+          // Keep the fixture first in both capped runs, even with other published offers in the test DB.
+          await tx.insert(dealVotes).values({
+            voterHash: 'campaign-switch',
+            valid: false,
+            dealId: old.id,
+            createdAt: new Date(Date.now() + 60000),
+          });
+          const [coupon, other] = sale.split('\n');
+          const testCtx: Ctx = {
+            ...ctx,
+            db: Object.assign(tx, { $client: db.$client }),
+            stats: {},
+            limit: 1,
+            config: loadConfig({
+              AUTO_APPROVE_CREATE: 'true',
+              AUTO_APPROVE_UPDATE: 'true',
+              AUTO_REJECT_ENABLED: 'true',
+            }),
+            fetcher: {
+              ...ctx.fetcher,
+              page: async (url) => ({
+                ...(await ctx.fetcher.page(url)),
+                text: sale,
+                hash: randomUUID(),
+              }),
+            },
+            extractLlm: {
+              json: async (r) =>
+                r.parse(
+                  r.system.startsWith('You re-check')
+                    ? {
+                        offerStillValid: true,
+                        deal: { discountPercent: 30, howToClaim: '输入 HOLIDAY26' },
+                        evidence: [
+                          { field: 'discountPercent', quote: sale },
+                          { field: 'howToClaim', quote: sale },
+                        ],
+                        confidence: 0.95,
+                      }
+                    : {
+                        product: { summary: '工具', category: 'developer' },
+                        deal: {
+                          plan: 'Pro 版',
+                          merchantPlan: 'Pro',
+                          billing: 'other',
+                          terms: '使用 HOLIDAY26',
+                          discountPercent: 30,
+                          code: 'HOLIDAY26',
+                        },
+                        evidence: [
+                          { field: 'discountPercent', quote: coupon },
+                          { field: 'code', quote: 'HOLIDAY26' },
+                          ...(other ? [{ field: 'discountPercent', quote: other }] : []),
+                        ],
+                        confidence: 0.95,
+                      },
+                ),
+            },
+          };
+          await recheck({ ...testCtx, dryRun: true });
+          expect(testCtx.stats['shadow:manual_review'] ?? 0).toBe(creates ? 1 : 0);
+          expect(
+            await tx.select().from(proposals).where(eq(proposals.sourceRef, merchantUrl)),
+          ).toHaveLength(0);
+          await recheck(testCtx);
+          await recheck(testCtx);
+          expect(testCtx.stats.errors ?? 0).toBe(0);
+          const drafts = await tx
+            .select()
+            .from(proposals)
+            .where(eq(proposals.sourceRef, merchantUrl));
+          expect(drafts.filter((p) => p.kind === 'update')).toHaveLength(0);
+          expect(drafts.filter((p) => p.kind === 'flag')).toHaveLength(1);
+          expect(drafts.filter((p) => p.kind === 'create')).toMatchObject(
+            creates
+              ? [
+                  {
+                    status: 'pending',
+                    snapshotId: expect.any(Number),
+                    shadowDecision: { action: 'manual_review' },
+                    payload: {
+                      event: current.slug,
+                      deal: {
+                        endsOn: null,
+                        code: 'HOLIDAY26',
+                        discountPercent: 30,
+                        verified: false,
+                      },
+                    },
+                  },
+                ]
+              : [],
+          );
+          if (creates) expect(testCtx.stats.duplicates).toBe(1);
+          const live = await listDeals(testCtx.db, { productSlug: product.slug });
+          expect(live).toMatchObject([
+            {
+              id: old.id,
+              event: { slug: past.slug },
+              code: 'BFCM26',
+              discountPercent: 40,
+              endsOn: null,
+              observedEndedAt: null,
+            },
+          ]);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    },
+  );
+
   it('rebuilds the new season from the merchant without changing the expired offer', async () => {
     const rollback = new Error('rollback campaign');
     await expect(
