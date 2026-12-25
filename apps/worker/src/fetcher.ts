@@ -331,10 +331,12 @@ export function createFetcher(
   signal: AbortSignal,
   concurrency = 3,
   hostDelayMs = 1000,
-  options: { httpsOnly?: boolean } = {},
+  options: { httpsOnly?: boolean; onlyOrigin?: string } = {},
 ): Fetcher {
   const checkedUrl = (url: string) => {
     const target = assertPublicUrl(url);
+    if (options.onlyOrigin && target.origin !== options.onlyOrigin)
+      throw new Error('unexpected-origin');
     if (
       options.httpsOnly &&
       (target.protocol !== 'https:' || target.username || target.password || target.port)
