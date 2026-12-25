@@ -296,17 +296,39 @@ describe('mergeVolatile (field diff)', () => {
     expect(result.deal.terms.en).toBe('Billed annually at $39.');
   });
 
-  it('ignores rewording that keeps every number, but notices changed facts', () => {
-    const before = deal({ terms: { zh: '年付 $39，含 3 台设备。', en: '' } });
-    expect(
-      mergeVolatile(before, { terms: { zh: '年付 $39，可在 3 台设备使用。', en: 'x' } }).changes,
-    ).toEqual([]);
-    expect(
-      mergeVolatile(before, { terms: { zh: '年付 $49，含 3 台设备。', en: 'x' } }).changes,
-    ).toHaveLength(1);
-    expect(
-      mergeVolatile(deal({ renewal: null }), { renewal: { zh: '次年 $39。', en: 'x' } }).changes,
-    ).toHaveLength(1);
+  it.each([
+    ['eligibility', '仅限新用户', '新老用户均可参加'],
+    ['renewal', '首年后自动续费 $99', '首年后不自动续费 $99'],
+    ['terms', '仅限个人使用', '允许商业使用'],
+    ['terms', '支持 1 台 Mac 和 3 台 Windows', '支持 3 台 Mac 和 1 台 Windows'],
+    ['renewal', '首年后自动续费 $99', '首年后自动续费 $129'],
+    ['terms', '每月 $39，附 3 个席位', '每年 $39，附 3 个席位'],
+    ['terms', '年付 $39，含 3 台设备。', '年付 $39，可在 3 台设备使用。'],
+  ] as const)('surfaces a possible %s change from %s to %s for review', (field, oldZh, newZh) => {
+    const before = { zh: oldZh, en: 'Published translation' };
+    const after = { zh: newZh, en: '' };
+    const result = mergeVolatile(deal({ [field]: before }), { [field]: after });
+    expect(result.changes).toEqual([{ field, before, after }]);
+    expect(result.deal[field]).toEqual(after);
+  });
+
+  it.each(['terms', 'renewal', 'eligibility'] as const)(
+    'keeps the original %s and translation for whitespace, absent or null input',
+    (field) => {
+      const before = { zh: '适用 Pro 版', en: 'Applies to Pro' };
+      for (const after of [{ zh: ' 适用  Pro\t版 ', en: '' }, undefined, null]) {
+        const result = mergeVolatile(deal({ [field]: before }), { [field]: after });
+        expect(result.changes).toEqual([]);
+        expect(result.deal[field]).toEqual(before);
+      }
+    },
+  );
+
+  it('reports a newly explicit renewal condition instead of treating it as missing', () => {
+    const after = { zh: '不自动续费', en: '' };
+    expect(mergeVolatile(deal({ renewal: null }), { renewal: after }).changes).toEqual([
+      { field: 'renewal', before: null, after },
+    ]);
   });
 
   it('does not treat a missing "no code needed" statement as a change, and keeps code and noCode consistent', () => {
