@@ -60,7 +60,10 @@ const fields = [
   'cardNote',
 ] as const;
 
-const input = z.strictObject({
+export const agentQuote = z.strictObject({ field: z.enum(fields), quote: text(1500) });
+export const merchantLocator = url;
+
+export const agentProposalSchema = z.strictObject({
   version: z.literal(1),
   submissionId: text(100).optional(),
   source: z.string().regex(/^[a-z0-9-]{1,40}$/),
@@ -70,7 +73,7 @@ const input = z.strictObject({
     category: productSchema.shape.category,
     summary: text(60),
   }),
-  merchantUrl: url.transform(cleanMerchantUrl),
+  merchantUrl: merchantLocator.transform(cleanMerchantUrl),
   /** Exact short tier/SKU, not a translated or promotional description. */
   merchantPlan: text(120).nullable().default(null),
   deal: z.strictObject({
@@ -100,10 +103,7 @@ const input = z.strictObject({
     cardNote: nullableText,
   }),
   /** Quotes are only from merchantUrl; discovery and identity pages are not pricing evidence. */
-  evidence: z
-    .array(z.strictObject({ field: z.enum(fields), quote: text(1500) }))
-    .min(1)
-    .max(40),
+  evidence: z.array(agentQuote).min(1).max(40),
   /** Locators only. The verifier decides if the authority is recognized for this product. */
   identity: z
     .array(z.strictObject({ authorityUrl: url, linkUrl: url }))
@@ -112,7 +112,7 @@ const input = z.strictObject({
   /** Optional exact pending ID; never authorizes modifying that record. */
   revisionOf: z.number().int().positive().max(2147483647).optional(),
 });
-export type AgentProposalInput = z.infer<typeof input>;
+export type AgentProposalInput = z.infer<typeof agentProposalSchema>;
 
 export function parseAgentProposal(line: string): AgentProposalInput {
   let value: unknown;
@@ -121,7 +121,7 @@ export function parseAgentProposal(line: string): AgentProposalInput {
   } catch {
     throw new Error('invalid JSON');
   }
-  const result = input.safeParse(value);
+  const result = agentProposalSchema.safeParse(value);
   if (!result.success) {
     // Return only the location and issue code, never echo untrusted input.
     const issue = result.error.issues[0];

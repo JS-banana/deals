@@ -1,5 +1,3 @@
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
 import { calendarDay, dealSchema, dealState, productSchema } from '@deals/core';
 import { type Db, listDeals, listEvents, products, proposals } from '@deals/db';
 import { endNotice, supportsScopedClaim } from './agent-evidence.ts';
@@ -14,6 +12,7 @@ import {
   submissionFingerprint,
 } from './agent-proposal-input.ts';
 import { type AuditCandidate, auditProposal, decideProposal } from './audit.ts';
+import { readBoundedInput } from './bounded-input.ts';
 import { offerKeyFor } from './extract.ts';
 import { createFetcher, type Fetcher } from './fetcher.ts';
 import { createLlm, type Llm } from './llm.ts';
@@ -381,28 +380,6 @@ export async function reviewAgentProposal(
   return { ...base, status: 'reviewed', audit, decision };
 }
 
-async function readInput(file: string, signal: AbortSignal) {
-  // Bound input before decoding: a growing file or special file must not bypass stat().
-  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_AGENT_FILE_BYTES)
-      throw new Error('expected regular file <= 2 MB');
-    const buf = Buffer.alloc(MAX_AGENT_FILE_BYTES + 1);
-    let n = 0;
-    while (n < buf.length) {
-      signal.throwIfAborted();
-      const { bytesRead } = await handle.read(buf, n, buf.length - n, n);
-      if (!bytesRead) break;
-      n += bytesRead;
-    }
-    if (n > MAX_AGENT_FILE_BYTES) throw new Error('file exceeds 2 MB');
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, n));
-  } finally {
-    await handle.close();
-  }
-}
-
 export async function reviewAgentBatch(
   ctx: ReviewContext,
   content: string,
@@ -497,7 +474,7 @@ export async function reviewAgentBatch(
 
 export async function runAgentProposals(rt: Runtime, file: string): Promise<boolean> {
   const stats: Stats = {};
-  const content = await readInput(file, rt.signal);
+  const content = await readBoundedInput(file, rt.signal, MAX_AGENT_FILE_BYTES);
   const success = await reviewAgentBatch(
     {
       fetcher: createFetcher(rt.signal, 3, 1000, { httpsOnly: true }),

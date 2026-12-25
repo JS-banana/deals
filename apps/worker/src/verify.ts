@@ -194,7 +194,10 @@ export const VOLATILE_FIELDS = [
   'eligibility',
 ] as const satisfies ReadonlyArray<keyof Deal>;
 
-const numericTokens = (text: string) => (text.match(/\d[\d.,]*\d|\d/g) ?? []).sort().join('|');
+// The extractor writes Chinese only. Keep token boundaries, punctuation and ordering:
+// matching amounts or similar-looking words cannot establish the same contract.
+const contractText = (value: unknown) =>
+  (value as { zh: string } | null)?.zh.trim().replace(/[ \t]+/g, ' ') ?? null;
 
 const same = (field: (typeof VOLATILE_FIELDS)[number], a: unknown, b: unknown): boolean => {
   if (field === 'startsAt' || field === 'endsAt') {
@@ -204,14 +207,8 @@ const same = (field: (typeof VOLATILE_FIELDS)[number], a: unknown, b: unknown): 
   }
   if (field === 'benefitSummary' || field === 'howToClaim')
     return (a as { zh?: string } | null)?.zh === (b as { zh?: string } | null)?.zh;
-  if (field === 'terms' || field === 'renewal' || field === 'eligibility') {
-    // Localized text: only the Chinese source counts; English is derived from it.
-    const zh = (v: unknown) => (v as { zh: string } | null)?.zh.trim() ?? null;
-    const [x, y] = [zh(a), zh(b)];
-    if (x === y) return true;
-    // A rewrite that keeps every number is rewording, not a changed fact.
-    return x !== null && y !== null && numericTokens(x) === numericTokens(y);
-  }
+  if (field === 'terms' || field === 'renewal' || field === 'eligibility')
+    return contractText(a) === contractText(b);
   return a === b;
 };
 
@@ -609,6 +606,26 @@ export function matchesTier(deal: Deal, quote: string) {
   );
 }
 
+const prepaidRow =
+  /^Premium NVMe 6 GB \| data-t=24 \| data-reg=def \$(\d+\.\d{2})\/mo \$(\d+\.\d{2}) per 24 mo \| data-reg=sg \$(\d+\.\d{2})\/mo \$(\d+\.\d{2}) per 24 mo$/;
+
+/** Only this structured merchant row can regenerate the regional terms verbatim. */
+export function prepaidTerms(deal: Deal, quote: string) {
+  if (
+    deal.merchantUrl !== 'https://xcloud.host/vps-hosting/' ||
+    deal.currency !== 'USD' ||
+    deal.billing !== 'other' ||
+    deal.plan.zh !== 'Premium NVMe 6 GB · 24 个月预付'
+  )
+    return;
+  const term = prepaidRow.exec(quote);
+  if (!term || deal.priceAmount !== Number(term[2])) return;
+  return {
+    monthly: term[1],
+    zh: `限新购 Premium NVMe 6 GB。华盛顿特区节点须预付 24 个月 US$${term[2]}，月均 US$${term[1]}。新加坡节点同期预付 US$${term[4]}，月均 US$${term[3]}。`,
+  };
+}
+
 /** Re-read sensitive values in context, including text omitted by an ellipsis. */
 function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
   const { field } = evidence;
@@ -621,11 +638,8 @@ function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
     deal.plan.zh === 'Premium NVMe 6 GB · 24 个月预付' &&
     text.includes(quote)
   ) {
-    const term =
-      /^Premium NVMe 6 GB \| data-t=24 \| data-reg=def \$\d+\.\d{2}\/mo \$(\d+\.\d{2}) per 24 mo \| data-reg=sg \$\d+\.\d{2}\/mo \$\d+\.\d{2} per 24 mo$/.exec(
-        quote,
-      );
-    if (term) return Number(term[1]) === deal.priceAmount;
+    const term = prepaidRow.exec(quote);
+    if (term) return Number(term[2]) === deal.priceAmount;
   }
   if (deal.merchantUrl === evidence.url && text.includes(quote)) {
     if (evidence.url === 'https://trydeals.online/' && deal.offerType === 'bundle') {

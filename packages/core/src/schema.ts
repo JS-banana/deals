@@ -172,10 +172,10 @@ export const TOPICS: readonly TopicInfo[] = [
   },
   {
     slug: 'lifetime',
-    title: { zh: '买断制软件优惠', en: 'Fewer subscriptions' },
+    title: { zh: '一次性付费优惠', en: 'One-time purchases' },
     text: {
-      zh: '有买断选项的软件，集中比较授权条件。',
-      en: 'Software you can buy once, with license terms side by side.',
+      zh: '只需支付一次的方案。使用期限、额度和授权范围以各方案条款为准。',
+      en: 'Pay once. Compare each plan’s access period, usage limits and license terms.',
     },
     match: (d) => d.oneTime,
   },

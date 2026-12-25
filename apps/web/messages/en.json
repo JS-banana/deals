@@ -47,7 +47,7 @@
   },
   "deal": {
     "billing": {
-      "one_time": "lifetime",
+      "one_time": "one-time payment",
       "first_year": "first year",
       "year": "/ year",
       "month": "/ month"
@@ -120,7 +120,7 @@
       "upcoming": "Upcoming",
       "ended": "Ended"
     },
-    "lifetime": "Lifetime",
+    "lifetime": "One-time payment",
     "existing": "Existing customers",
     "updating": "Updating",
     "count": "{count, plural, one {# deal} other {# deals}}",
@@ -143,7 +143,7 @@
     "clearSearch": "Clear search",
     "quick": {
       "ai": "AI tools",
-      "lifetime": "Lifetime licenses",
+      "lifetime": "One-time purchases",
       "existing": "For existing customers"
     }
   },
@@ -283,7 +283,7 @@
     },
     "prices": {
       "title": "How prices are written",
-      "body": "Prices keep the merchant's original currency, plan, first-period price and renewal terms, with no currency conversion. Lifetime, first-year, yearly and monthly prices are labeled separately. If only a discount is published, the discount is the headline."
+      "body": "Prices keep the merchant's original currency, plan, first-period price and renewal terms, with no currency conversion. One-time, first-year, yearly and monthly prices are labeled separately. Check the plan terms for how long access lasts or how much usage is included. If only a discount is published, the discount is the headline."
     },
     "time": {
       "title": "How dates and times work",

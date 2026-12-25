@@ -7,6 +7,7 @@ import {
   deals,
   eq,
   events,
+  listEvents,
   pageSnapshots,
   priceObservations,
   products,
@@ -237,7 +238,7 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
       .values({ ...snapshot, text: pageText })
       .returning();
     if (!snap) throw new Error('missing snapshot');
-    // A fully evidenced minimal offer with a real renewal claim: no other asserted benefit.
+    // Use a scalar transition: merged #41 requires manual review for contract rewrites.
     const d = draft();
     const candidate = {
       ...d,
@@ -251,9 +252,11 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
           originalAmount: null,
           currency: null,
           discountPercent: 20,
+          renewal: null,
         },
       },
-      evidence: [...d.evidence, { field: 'discountPercent', quote: '20% off', url }],
+      changes: [{ field: 'discountPercent', before: null, after: 20 }],
+      evidence: [{ field: 'discountPercent', quote: '20% off', url }],
       dealId: view.id,
       kind: 'update' as const,
       reason: 'test',
@@ -372,7 +375,7 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
           },
         },
       };
-      await checkDeal(ctx, view, true);
+      await checkDeal(ctx, view, true, await listEvents(db));
       return ctx.stats;
     };
     const stats = await Promise.all([check(0), check(1), check(2)]);

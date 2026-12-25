@@ -17,7 +17,7 @@ Compare deals on digital products and services, from software and cloud credits 
 
 ## Features
 
-- **Fast search and focused filters**: Find a product or service via the hero search bar or `⌘K`, and narrow listings by category, sale status, lifetime option, or existing-customer eligibility.
+- **Fast search and focused filters**: Find a product or service via the hero search bar or `⌘K`, and narrow listings by category, sale status, one-time payment option, or existing-customer eligibility.
 - **Clear quotes and side-by-side comparison**: Prices stay in the merchant’s original currency and billing period, with one-click coupon copying. Select 2–3 deals to compare renewals and terms side by side, and inspect price history where tracked.
 - **Account-free bookmarks and community feedback**: Saved deals stay locally in your browser with no sign-in required. Visitors can vote on whether an offer still works or submit new deal tips from the footer.
 - **Bilingual and feed-ready**: Ships in English and Chinese, with light/dark themes and RSS feeds.

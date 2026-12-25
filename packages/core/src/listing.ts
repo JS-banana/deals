@@ -12,6 +12,7 @@ export interface ListFilters {
   status: StatusFilter;
   q: string;
   existing: boolean;
+  /** Legacy URL key: selects one-time payments, not necessarily perpetual licenses. */
   lifetime: boolean;
   sort: Sort;
 }

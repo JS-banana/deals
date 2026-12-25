@@ -534,6 +534,69 @@ describe('merchant field evidence', () => {
 });
 
 describe('shadow decisions and execution', () => {
+  it.each([
+    ['terms', '仅个人使用', '允许商业使用', 'For personal use only.'],
+    ['renewal', '自动续费 $99', '不自动续费 $99', 'Automatically renews at $99.'],
+    ['eligibility', '仅新用户', '新老用户均可', 'New customers only.'],
+  ])(
+    'holds %s updates even when the reviewer trusts a contradictory quote',
+    (field, old, zh, quote) => {
+      const after = { zh, en: '' };
+      const item = {
+        ...candidate,
+        payload: { ...candidate.payload, deal: { ...candidate.payload.deal, [field]: after } },
+        changes: [{ field, before: { zh: old, en: '' }, after }],
+        evidence: [...evidence, { field, quote, url: merchant }],
+      };
+      const text = `${page}\n${quote}`;
+      expect(merchantGaps(item, text)).toEqual([]);
+      for (const result of [audit, { ...audit, verdict: 'reject' as const, score: 10 }]) {
+        const decision = decide(result, item, text);
+        expect(decision.action).toBe('manual_review');
+        expect(decision.issues.join()).toContain(field);
+        expect(shouldExecute('update', decision, { ...policy, update: true, reject: true })).toBe(
+          false,
+        );
+      }
+    },
+  );
+
+  it('allows only the exact regional terms reconstructed from the prepaid row', () => {
+    const url = 'https://xcloud.host/vps-hosting/';
+    const quote =
+      'Premium NVMe 6 GB | data-t=24 | data-reg=def $9.99/mo $239.76 per 24 mo | data-reg=sg $12.99/mo $311.76 per 24 mo';
+    const zh =
+      '限新购 Premium NVMe 6 GB。华盛顿特区节点须预付 24 个月 US$239.76，月均 US$9.99。新加坡节点同期预付 US$311.76，月均 US$12.99。';
+    const check = (terms: Deal['terms']) => {
+      const deal = {
+        ...candidate.payload.deal,
+        merchantUrl: url,
+        terms,
+        plan: { zh: 'Premium NVMe 6 GB · 24 个月预付', en: '' },
+        priceAmount: 239.76,
+        originalAmount: null,
+        discountPercent: null,
+        discountAmount: null,
+        endsOn: null,
+        code: null,
+      };
+      return decide(
+        audit,
+        {
+          ...candidate,
+          payload: { ...candidate.payload, deal },
+          auditInputs: { ...candidate.auditInputs, merchantUrl: url },
+          changes: [{ field: 'terms', before: candidate.payload.deal.terms, after: terms }],
+          evidence: ['terms', 'priceAmount'].map((field) => ({ field, quote, url })),
+        },
+        quote,
+      );
+    };
+    expect(check({ zh, en: '' }).action).toBe('auto_approve');
+    expect(check({ zh: zh.replace('311.76', '239.76'), en: '' }).action).toBe('manual_review');
+    expect(check({ zh, en: 'Free for life.' }).action).toBe('manual_review');
+  });
+
   it('predicts with all switches off and executes only the enabled operation', () => {
     const decision = decide(audit);
     expect(decision.action).toBe('auto_approve');

@@ -31,7 +31,7 @@ export function PayloadPreview({ payload }: { payload: ProposalPayload }) {
     .filter(Boolean)
     .join(' · ');
   const flags = [
-    deal.oneTime && '仅限一次',
+    deal.oneTime && '一次性付费',
     deal.existingUsers && '老用户可用',
     deal.verified && '已核实',
   ].filter(Boolean);

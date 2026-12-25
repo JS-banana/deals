@@ -1,0 +1,123 @@
+import { load } from 'cheerio';
+import type { AgentProposalInput } from './agent-proposal-input.ts';
+import { sha256 } from './util.ts';
+
+const compact = (s: string) => s.replace(/\s+/gu, ' ').trim();
+const HEADINGS = 'h1,h2,h3,h4,h5,h6';
+const UNITS = `${HEADINGS},p,li,th,td,dt,dd,span,b,strong,em,del,s,code,small,a,time,button,label`;
+const BOUNDARIES = `br,hr,article,section,aside,nav,form,table,tr,ul,ol,dl,p,div,${HEADINGS}`;
+const UNSUPPORTED = 'unsupported_structure';
+
+type Quotes = AgentProposalInput['evidence'];
+type Unit = { tag: string; text: string; block: number | null };
+
+/** Describe where a literal was found, never what it means or whether the merchant is trusted. */
+export function inspectBlocks(html: string, sku: string | null, quotes: Quotes) {
+  const $ = load(html);
+  $(
+    'head,script,style,noscript,template,svg,canvas,iframe,[hidden],[inert],[aria-hidden="true" i],input,textarea,select',
+  ).replaceWith('<br>');
+  $('[style]')
+    .filter((_, el) =>
+      /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))\s*(?:!important\s*)?(?:;|$)/i.test(
+        $(el).attr('style') ?? '',
+      ),
+    )
+    .replaceWith('<br>');
+  const elements = $('body *');
+  if (elements.length > 12000) throw new Error(UNSUPPORTED);
+  // Prevent pathological recursive text extraction and expensive traversal on hostile markup.
+  for (const el of elements.toArray()) {
+    let depth = 0;
+    for (let p = el.parent; p; p = p.parent) if (++depth > 80) throw new Error(UNSUPPORTED);
+  }
+
+  // Text extraction must not turn "$6<br>8 seats" or adjacent price elements into "$68".
+  // Keep prose with inline markup only where the merchant supplied the word boundaries.
+  const unitText = (el: (typeof elements)[number]) => {
+    if ($(el).find(BOUNDARIES).length) return '';
+    const stack = [...el.children].reverse();
+    const pieces: string[] = [];
+    while (stack.length) {
+      const part = stack.pop();
+      if (part?.type === 'text') {
+        if (/\S$/u.test(pieces.at(-1) ?? '') && /^\S/u.test(part.data)) return '';
+        pieces.push(part.data);
+      } else if (part && 'children' in part) {
+        for (const child of [...part.children].reverse()) stack.push(child);
+      }
+    }
+    return compact(pieces.join(''));
+  };
+
+  const blocks: { kind: string; label: string }[] = [];
+  const owners = new Map<unknown, number>();
+  // Compute row ambiguity once per table, not once per row of a large price list.
+  const unsafeTables = new Set<unknown>();
+  for (const el of $('table [rowspan],table [colspan],table table').toArray()) {
+    for (const table of $(el).parents('table').toArray()) unsafeTables.add(table);
+    if (el.name === 'table') unsafeTables.add(el);
+  }
+  for (const el of $('body article,body tr').toArray()) {
+    const row = el.name === 'tr';
+    const node = $(el);
+    if (node.find('article,table,tr,section,aside,nav,form').length) continue;
+    const titles = row ? node.children('th[scope="row" i]') : node.find(HEADINGS);
+    if (titles.length !== 1) continue;
+    if (
+      row &&
+      (node.children('th').length !== 1 ||
+        !node.children('td').length ||
+        unsafeTables.has(node.closest('table')[0]))
+    )
+      continue;
+    const label = titles[0] && unitText(titles[0]);
+    if (!label || label.length > 160) continue;
+    owners.set(el, blocks.length);
+    blocks.push({ kind: row ? 'table_row' : 'article', label });
+  }
+
+  const units: Unit[] = [];
+  for (const el of $(UNITS).toArray()) {
+    const node = $(el);
+    const text = unitText(el);
+    if (!text || text.length > 2000) continue;
+    units.push({ tag: el.name, text, block: owners.get(node.closest('article,tr')[0]) ?? null });
+  }
+  const matching = blocks.flatMap((b, i) => (b.label === sku ? [i] : []));
+  const structureHash = sha256(JSON.stringify({ version: 1, blocks, units }));
+  return {
+    structureVersion: 1,
+    structureHash,
+    fields: quotes.map(({ field, quote }) => {
+      const hits = units.filter((u) => u.text === compact(quote));
+      const inTarget = hits.find((u) => u.block !== null && matching.includes(u.block));
+      const other = hits.find((u) => u.block !== null && !matching.includes(u.block));
+      // No inference of global applicability. A repeated label cannot identify one SKU.
+      const location = !hits.length
+        ? 'not_located'
+        : !sku
+          ? 'page_only'
+          : matching.length > 1
+            ? 'ambiguous_sku'
+            : inTarget
+              ? 'sku_block'
+              : other
+                ? 'other_block'
+                : 'page_only';
+      const hit =
+        location === 'sku_block' ? inTarget : location === 'other_block' ? other : undefined;
+      return {
+        field,
+        quote,
+        location,
+        // Counts are location counts, not independent corroborating observations.
+        matchedBlocks: new Set(hits.map((u) => u.block).filter((id) => id !== null)).size,
+        alsoUnscoped: hits.some((u) => u.block === null),
+        ...(hit && hit.block !== null
+          ? { block: { index: hit.block, ...blocks[hit.block] }, element: hit.tag }
+          : {}),
+      };
+    }),
+  };
+}
