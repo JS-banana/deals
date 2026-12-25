@@ -45,8 +45,8 @@
 }
 ```
 
-`source` 用小写字母、数字和连字符；`sourceUrl` 是发现页，`merchantUrls` 只列对应商品的公开 HTTPS 购买或领取页。`publishedAt` 是原发布时刻，不是采集日或截止日。限制与校验以 `apps/worker/src/import-signals.ts` 为准。
+`source` 用小写字母、数字和连字符；`sourceUrl` 是发现页，`merchantUrls` 只列对应商品的公开 HTTPS 商家页。活动和商品信息分开时，可同时提交官方活动页和商品页，不能只把活动页写在 `sourceUrl`。`publishedAt` 是原发布时刻，不是采集日或截止日。限制与校验以 `apps/worker/src/import-signals.ts` 为准。
 
 1. `pnpm worker import-signals --file <path> --dry-run` 只校验输入，不代表商家核验通过。确认目标库和写入授权后去掉 `--dry-run`，记录新增、重复和线索 ID。
-2. `SOURCE_AGENT_COLLECTED_ENABLED=true pnpm worker sync-fast --dry-run --limit 3` 抽查模型结果。该命令处理已入库队列，不读取本地文件；限额按来源计算，先确认其他来源开关和旧积压。正式执行前按 [数据管线](pipeline.md) 核对自动审批开关；试采时关闭新增、更新和拒绝自动执行。不得绕过提案事务。
+2. `SOURCE_AGENT_COLLECTED_ENABLED=true pnpm worker sync-fast --dry-run --limit 3` 抽查模型结果。该命令处理已入库队列，不读取本地文件；限额按来源计算，先确认其他来源开关和旧积压。仅在试跑时，Agent 线索若恰有两个不同的同源候选页，会用抽取给出的引文独立重抓对照（最多额外两页，每页 2 MiB，不增加模型调用）。`route-preview` 的 `selectedIndex` 是初筛选中页在已存候选中的下标（从 0 开始），`alternateOnly` 列出仅在另一页定位到的引文字段；这不证明该页条款适用。`incomplete` 表示页面未成功核对，`different-origin` 不做跨源对照。正式流程仍只按初筛选中页核验，不自动合并证据。正式执行前按 [数据管线](pipeline.md) 核对自动审批开关；试采时关闭新增、更新和拒绝自动执行。不得绕过提案事务。
 3. 核对运行记录和逐条日志。区分初筛排除、提取跳过、重复、证据不足、重试、待审和实际发布。检查被过滤的典型样本，特别是课程、组合包、教育资格和多档价格。只将已批准、关联公开报价且公开页可见的条目报为上线；过期与当前在售分开计数。报告本轮新发现、旧线索补证、未解决问题与下一轮最值得补的缺口。

@@ -116,8 +116,18 @@ async function examine(
   if (source.type === 'github' && !isSharedHost(host)) trustedHosts.push(host);
   const officialHost = OFFICIAL_RSS_HOSTS[source.id];
   if (source.type === 'rss' && typeof officialHost === 'string') trustedHosts.push(officialHost);
+  const selectedIndex = signal.candidateUrls.indexOf(url);
+  const alternate = signal.candidateUrls[1 - selectedIndex];
   const result = await extractCandidate(ctx, {
     entry,
+    routePreview:
+      ctx.dryRun &&
+      source.id === 'agent-collected' &&
+      signal.candidateUrls.length === 2 &&
+      selectedIndex >= 0 &&
+      alternate
+        ? { signalId, alternate, selectedIndex }
+        : undefined,
     sourceUrl: signal.sourceUrl,
     catalog,
     trustedHosts,

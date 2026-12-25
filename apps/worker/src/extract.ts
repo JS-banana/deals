@@ -13,6 +13,7 @@ import {
 } from '@deals/core';
 import { type Evidence, eq, proposals } from '@deals/db';
 import { z } from 'zod';
+import { compareCandidatePages } from './agent-evidence-preflight.ts';
 import type { Page } from './fetcher.ts';
 import { zodParse } from './llm.ts';
 import { EXTRACT_SYSTEM, extractSystem, extractUser, SEASONAL_INSTRUCTION } from './prompts.ts';
@@ -183,6 +184,7 @@ export async function extractCandidate(
     curated?: boolean;
     event?: string;
     renewal?: DealView;
+    routePreview?: { signalId: number | null; alternate: string; selectedIndex: number };
   },
 ): Promise<Outcome> {
   const { entry, sha, catalog, renewal } = input;
@@ -259,6 +261,20 @@ export async function extractCandidate(
     },
   });
 
+  if (ctx.dryRun && input.routePreview) {
+    const { signalId, alternate, selectedIndex } = input.routePreview;
+    const report = await compareCandidatePages(
+      merchantUrl,
+      alternate,
+      extraction.deal?.merchantPlan ?? null,
+      extraction.evidence,
+      ctx.signal,
+    );
+    bump(ctx.stats, `routePreview:${report.status}`);
+    ctx.log(
+      `agent-collected #${signalId}: route-preview ${JSON.stringify({ selectedIndex, ...report })}`,
+    );
+  }
   if (extraction.skip) return skip('llm-skip', extraction.skip.reason);
   if (!extraction.built) throw new Error('extraction produced no deal');
 
