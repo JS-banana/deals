@@ -13,6 +13,7 @@ export interface Config {
   indexNowKey: string | undefined;
   /** Extraction and recheck. */
   llm: LlmConfig;
+  triageModel?: string;
   /** Translation: TRANSLATE_* when all three are set, otherwise the same provider as `llm`. */
   translate: LlmConfig;
   translateReview: boolean;
@@ -33,12 +34,13 @@ const defaultExtraBody = (baseUrl: string | undefined): Record<string, unknown> 
   baseUrl?.includes('open.bigmodel.cn') ? { thinking: { type: 'disabled' } } : {};
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  let extraBody: Record<string, unknown> = { thinking: { type: 'disabled' } };
+  let extraBody: Record<string, unknown> = defaultExtraBody(env.LLM_BASE_URL);
   if (env.LLM_EXTRA_BODY) extraBody = JSON.parse(env.LLM_EXTRA_BODY);
   const llm: LlmConfig = {
     baseUrl: env.LLM_BASE_URL,
     apiKey: env.LLM_API_KEY,
     model: env.LLM_MODEL,
+    ...(env.LLM_MODEL?.startsWith('gpt-6') ? { timeoutMs: 240000 } : {}),
     extraBody,
   };
   // All three or nothing: never pair one provider's URL with another's key.
@@ -74,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   return {
     review,
+    ...(env.TRIAGE_MODEL?.trim() ? { triageModel: env.TRIAGE_MODEL.trim() } : {}),
     auto: {
       create: env.AUTO_APPROVE_CREATE === 'true',
       update: env.AUTO_APPROVE_UPDATE === 'true',
@@ -113,6 +116,7 @@ export interface Ctx extends JobOptions {
   signal: AbortSignal;
   stats: Stats;
   extractLlm: Llm;
+  triageLlm?: Llm;
   translateLlm: Llm;
   reviewLlm: Llm;
   fetcher: Fetcher;
@@ -157,6 +161,15 @@ export async function runJob(
     config: rt.config,
     signal: rt.signal,
     stats,
+    ...(rt.config.triageModel && rt.config.triageModel !== rt.config.llm.model
+      ? {
+          triageLlm: createLlm(
+            { ...rt.config.llm, model: rt.config.triageModel },
+            stats,
+            rt.signal,
+          ),
+        }
+      : {}),
     extractLlm: createLlm(rt.config.llm, stats, rt.signal),
     translateLlm: createLlm(rt.config.translate, stats, rt.signal, 3),
     reviewLlm: createLlm(rt.config.review, stats, rt.signal, 2),
@@ -180,6 +193,9 @@ export async function runJob(
     error = errorMessage(e);
     write(`failed: ${error}`);
   }
+  // Partial failure must be visible even when an adapter deliberately isolated the error.
+  if (!error && (stats.errors || stats.failedJobs || stats.notifyFailed || stats.exhausted))
+    error = 'partial failure: see run statistics';
   const ok = error === null;
   write(`${ok ? 'done' : 'stopped'} ${JSON.stringify(stats)}`);
   if (runId !== null) {
@@ -205,6 +221,8 @@ export async function saveSnapshot(
     .values({
       url,
       httpStatus: page.status,
+      finalUrl: page.url,
+      structureHash: page.structure?.structureHash,
       contentHash: page.hash,
       title: page.title,
       text: keepText && page.text ? page.text : null,

@@ -1,4 +1,4 @@
-import { CATEGORIES } from '@deals/core';
+import { billingIssue, CATEGORIES, discountIssue } from '@deals/core';
 import type { ProposalPayload } from '@deals/db';
 import { BILLING_LABEL, fmtMoney, Value } from './format';
 
@@ -38,6 +38,14 @@ export function PayloadPreview({ payload }: { payload: ProposalPayload }) {
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      {[discountIssue(deal), billingIssue(deal)].map(
+        (issue) =>
+          issue && (
+            <p key={issue} className="text-sm text-destructive lg:col-span-2">
+              {issue}，请核对后修正。
+            </p>
+          ),
+      )}
       <section className="rounded-xl border p-4">
         <h3 className="mb-1 font-medium">产品</h3>
         <dl>

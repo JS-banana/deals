@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNull, or, pageSnapshots, proposals } from '@deals/db';
-import { auditProposal, decideProposal } from './audit.ts';
+import { auditProposal, decideProposal, relatedText } from './audit.ts';
 import type { Ctx } from './runtime.ts';
 
 export interface ReplayOutcome {
@@ -60,7 +60,12 @@ export async function auditEval(ctx: Ctx) {
       confidence: proposal.confidence,
       auditInputs: proposal.auditInputs,
     };
-    const audit = await auditProposal(ctx, candidate, text);
+    const related = await relatedText(ctx, proposal.auditInputs.related);
+    if (proposal.auditInputs.related && !related) {
+      missing++;
+      continue;
+    }
+    const audit = await auditProposal(ctx, candidate, text, related);
     if (!audit) unavailable++;
     const decision = decideProposal(candidate, text, audit, ctx.config.auto);
     outcomes.push({

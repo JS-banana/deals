@@ -1,4 +1,11 @@
-import { CATEGORIES, type CategorySlug, type DealView, isCategory, type Locale } from './schema.ts';
+import {
+  CATEGORIES,
+  type CategorySlug,
+  type Deal,
+  type DealView,
+  isCategory,
+  type Locale,
+} from './schema.ts';
 import { dealState, endInstant, isEndingSoon } from './status.ts';
 
 export const STATUS_FILTERS = ['active', 'live', 'ending', 'upcoming', 'ended'] as const;
@@ -61,9 +68,36 @@ export function filtersToParams(f: ListFilters): URLSearchParams {
   return params;
 }
 
+// Only compare amounts on the same basis. Keep inconsistent legacy rows readable,
+// but never promote their headline percentage or invent a replacement.
+export function discountIssue(
+  d: Pick<Deal, 'priceAmount' | 'originalAmount' | 'discountPercent'> &
+    Partial<Pick<Deal, 'discountAmount'>>,
+) {
+  if (d.priceAmount === null || d.originalAmount === null) return null;
+  const saving = d.originalAmount - d.priceAmount;
+  if (
+    d.discountPercent !== null &&
+    Math.abs((saving * 100) / d.originalAmount - d.discountPercent) > 1.000001
+  )
+    return '实付价、原价与折扣幅度的比较基准不一致';
+  if (d.discountAmount != null && Math.abs(saving - d.discountAmount) > 0.010001)
+    return '实付价、原价与立减金额不一致';
+  return null;
+}
+
+export function billingIssue(d: Pick<Deal, 'billing' | 'oneTime' | 'plan'>) {
+  if (d.oneTime && !['one_time', 'other'].includes(d.billing)) return '一次性付款与订阅周期冲突';
+  if (d.billing === 'first_year' && /首月|月付|首季|首个?季度/.test(d.plan.zh))
+    return '首年计费与方案期限冲突';
+  if (d.billing === 'first_month' && /首年|年付/.test(d.plan.zh)) return '首月计费与方案期限冲突';
+  return null;
+}
+
 export function effectiveDiscountPercent(
   d: Pick<DealView, 'discountPercent' | 'priceAmount' | 'originalAmount'>,
 ): number | null {
+  if (discountIssue(d)) return null;
   if (d.discountPercent !== null) return d.discountPercent;
   if (d.priceAmount !== null && d.originalAmount)
     return Math.round((1 - d.priceAmount / d.originalAmount) * 100);
@@ -93,6 +127,7 @@ function searchText(d: DealView): string {
 
 export function filterDeals(deals: readonly DealView[], f: ListFilters, now: Date): DealView[] {
   const words = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const priority = new Map<number, number>();
   const list = deals.filter((d) => {
     if (f.category && d.product.category !== f.category) return false;
     if (f.existing && !d.existingUsers) return false;
@@ -106,8 +141,21 @@ export function filterDeals(deals: readonly DealView[], f: ListFilters, now: Dat
       const text = searchText(d);
       if (!words.every((w) => text.includes(w))) return false;
     }
+    if (f.sort === 'curated' && f.status !== 'ended') {
+      // Missing start evidence and future windows stay discoverable without displacing live offers.
+      const phase = state === 'live' ? 0 : state === 'upcoming' ? 1 : 2;
+      priority.set(d.id, phase * 2 + Number(!d.verified));
+    }
     return true;
   });
+  if (priority.size)
+    return list.sort(
+      (a, b) =>
+        (priority.get(a.id) ?? 0) - (priority.get(b.id) ?? 0) ||
+        a.rank - b.rank ||
+        b.checkedOn.localeCompare(a.checkedOn) ||
+        a.id - b.id,
+    );
   return sortDeals(list, f.sort);
 }
 

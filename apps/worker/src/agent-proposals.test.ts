@@ -5,6 +5,7 @@ import { matchOffers, type OfferRecord } from './agent-offer-match.ts';
 import { parseAgentProposal, submissionFingerprint } from './agent-proposal-input.ts';
 import { readCatalog, reviewAgentBatch, reviewAgentProposal } from './agent-proposals.ts';
 import type { AuditResult } from './audit.ts';
+import { readBlocks } from './evidence-blocks.ts';
 import { offerKeyFor } from './extract.ts';
 import type { Fetcher } from './fetcher.ts';
 import type { Llm } from './llm.ts';
@@ -166,7 +167,34 @@ describe('read-only structured review', () => {
       decision: { action: 'auto_approve', score: 100, verified: true },
     });
     expect(ctx.model).toHaveBeenCalledTimes(1);
-    expect(ctx.fetcher.page).toHaveBeenCalledExactlyOnceWith(url);
+    expect(ctx.fetcher.page).toHaveBeenCalledExactlyOnceWith(url, {});
+  });
+
+  it('binds a labelled price inside a unique card only and refuses sibling or struck sale prices', async () => {
+    const evidence = body.evidence.map((e) =>
+      e.field === 'priceAmount' ? { ...e, quote: 'now USD 20' } : e,
+    );
+    const text = pageText.replace('Pro now USD 20', 'Pro\nnow USD 20');
+    const row = fixture({
+      evidence: evidence.map((e) => (e.field === 'merchantPlan' ? { ...e, quote: 'Pro' } : e)),
+    });
+    const run = async (html: string) => {
+      const ctx = context(text);
+      const page = await ctx.fetcher.page(url);
+      ctx.fetcher.page.mockResolvedValue({ ...page, structure: readBlocks(html) });
+      return evaluated(ctx, row);
+    };
+    const card = '<article><h2>Pro</h2><p>now USD 20</p></article>';
+    expect(await run(card)).toMatchObject({ decision: { action: 'auto_approve' } });
+    for (const bad of [
+      card.replace('Pro', 'Team'),
+      card + card,
+      card.replaceAll('p>', 'del>'),
+      card.replace('<p>', '<del><span>').replace('</p>', '</span></del>'),
+      '<h2>Pro</h2><p>now USD 20</p>',
+    ]) {
+      expect(await run(bad)).toMatchObject({ decision: { action: 'manual_review' } });
+    }
   });
 
   it('does not allow an unrelated redirect or a self-nominated publisher to confer trust', async () => {

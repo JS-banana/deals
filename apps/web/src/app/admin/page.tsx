@@ -10,17 +10,30 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { listProposals, PROPOSAL_STATUSES, proposalCounts } from './queries';
+import {
+  listProposals,
+  PAGE_SIZE,
+  PROPOSAL_STATUSES,
+  pageNumber,
+  proposalCounts,
+  queueFilters,
+} from './queries';
 
 export default async function QueuePage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { status: raw } = await searchParams;
+  const { status: raw, filter: requested, page: rawPage } = await searchParams;
+  const filter =
+    typeof requested === 'string' && Object.hasOwn(queueFilters, requested)
+      ? (requested as keyof typeof queueFilters)
+      : 'all';
+  const page = pageNumber(rawPage);
   const status = PROPOSAL_STATUSES.find((s) => s === raw) ?? 'pending';
-  const [rows, counts] = await Promise.all([listProposals(status), proposalCounts()]);
+  const [rows, counts] = await Promise.all([listProposals(status, filter, page), proposalCounts()]);
 
+  const href = (key: string, n = 1) => `/admin?status=${status}&filter=${key}&page=${n}`;
   return (
     <div className="space-y-4">
       <FilterLinks
@@ -31,6 +44,26 @@ export default async function QueuePage({
           count: counts[s] ?? 0,
         }))}
       />
+      <FilterLinks
+        items={Object.entries(queueFilters).map(([key, label]) => ({
+          label,
+          active: filter === key,
+          href: href(key),
+        }))}
+      />
+      <nav aria-label="提案分页" className="flex gap-4 text-sm">
+        {page > 1 && (
+          <Link className="underline" href={href(filter, page - 1)}>
+            上一页
+          </Link>
+        )}
+        <span>第 {page} 页</span>
+        {rows.length > PAGE_SIZE && (
+          <Link className="underline" href={href(filter, page + 1)}>
+            下一页
+          </Link>
+        )}
+      </nav>
       {rows.length === 0 ? (
         <p className="py-16 text-center text-muted-foreground">
           {status === 'pending' ? '没有待审核的提案。' : '暂无记录。'}
@@ -51,7 +84,7 @@ export default async function QueuePage({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((r) => (
+              {rows.slice(0, PAGE_SIZE).map((r) => (
                 <TableRow key={r.id}>
                   <TableCell>
                     <Badge variant={KIND_BADGE[r.kind].variant}>{KIND_BADGE[r.kind].label}</Badge>
@@ -67,6 +100,9 @@ export default async function QueuePage({
                   <TableCell>{r.eventName ?? '—'}</TableCell>
                   <TableCell className="max-w-md whitespace-normal text-muted-foreground">
                     {r.reason}
+                    {status === 'pending' && r.shadowDecision?.issues[0] && (
+                      <p className="mt-1 text-foreground">{r.shadowDecision.issues[0]}</p>
+                    )}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {r.confidence === null ? '—' : `${Math.round(r.confidence * 100)}%`}

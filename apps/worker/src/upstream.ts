@@ -39,6 +39,12 @@ const SHARED_HOSTS = new Set([
   'udemy.com',
   'fanatical.com',
   'lemonsqueezy.com',
+  'paddle.com',
+  'polar.sh',
+  'stripe.com',
+  'fastspring.com',
+  'payhip.com',
+  'sellfy.com',
   'producthunt.com',
   'setapp.com',
   'appsumo.com',
@@ -289,7 +295,11 @@ export interface CatalogProduct extends Product {
     Pick<
       Deal,
       'offerKey' | 'offerType' | 'billing' | 'code' | 'merchantUrl' | 'plan' | 'priceAmount'
-    > & { eventId: number }
+    > &
+      Partial<Pick<Deal, 'currency' | 'discountPercent' | 'originalAmount' | 'endsOn'>> & {
+        eventId: number;
+        id?: number;
+      }
   >;
 }
 
@@ -322,6 +332,12 @@ export async function loadCatalog(ctx: Ctx, event?: string): Promise<Catalog> {
     ctx.db
       .select({
         productId: dealsTable.productId,
+        status: dealsTable.status,
+        id: dealsTable.id,
+        currency: dealsTable.currency,
+        discountPercent: dealsTable.discountPercent,
+        originalAmount: dealsTable.originalAmount,
+        endsOn: dealsTable.endsOn,
         eventId: dealsTable.eventId,
         offerKey: dealsTable.offerKey,
         plan: dealsTable.plan,
@@ -344,7 +360,10 @@ export async function loadCatalog(ctx: Ctx, event?: string): Promise<Catalog> {
     targetEvent: targetSlug,
     products: productRows.map((row) => {
       const own = dealRows.filter((d) => d.productId === row.id);
-      const hosts = [row.website, ...own.map((d) => d.merchantUrl)]
+      const hosts = [
+        row.website,
+        ...own.filter((d) => d.status === 'published').map((d) => d.merchantUrl),
+      ]
         .map((url) => (url ? hostOf(url) : null))
         .filter((host): host is string => host !== null && !isSharedHost(host));
       return {

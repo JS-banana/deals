@@ -18,7 +18,15 @@ export const CATEGORY_SLUGS = [
 export type CategorySlug = (typeof CATEGORY_SLUGS)[number];
 
 /** How the advertised price is billed. Drives the "/ year" style unit next to the price. */
-export const BILLING = ['one_time', 'first_year', 'year', 'month', 'other'] as const;
+export const BILLING = [
+  'one_time',
+  'first_month',
+  'first_year',
+  'first_term',
+  'year',
+  'month',
+  'other',
+] as const;
 export type Billing = (typeof BILLING)[number];
 
 export const OFFER_TYPES = ['discount', 'free_credit', 'free_trial', 'lifetime', 'bundle'] as const;

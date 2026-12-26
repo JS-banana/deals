@@ -1,14 +1,15 @@
 import type { Deal } from '@deals/core';
 import type { Evidence } from '@deals/db';
-import { hasLabel } from './agent-offer-match.ts';
-import { fold, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
+import { fold, hasLabel, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
 
 // For structured claims prefer a narrow, explicit statement to inferring a field from
 // a keyword anywhere on the card. Free-form terms still need the independent reviewer.
 const billing = {
   year: /^(?:annual(?:ly)?|yearly|billed (?:annually|yearly)|per year|年付|按年付费)(?: subscription| plan)?$/i,
   month: /^(?:monthly|billed monthly|per month|月付|按月付费)(?: subscription| plan)?$/i,
-  first_year: /^(?:(?:for (?:the |your )?)?first (?:year|term)(?: only)?|仅限首年|首年(?:优惠)?)$/i,
+  first_month: /^(?:(?:for (?:the |your )?)?first month(?: only)?|仅限首月|首月(?:优惠)?)$/i,
+  first_term: /^(?:(?:for (?:the |your )?)?first term(?: only)?|仅限首期|首期(?:优惠)?)$/i,
+  first_year: /^(?:(?:for (?:the |your )?)?first year(?: only)?|仅限首年|首年(?:优惠)?)$/i,
   one_time:
     /^(?:one[- ]time (?:purchase|payment|license|licence)|pay once|lifetime(?: (?:access|licen[cs]e))?|perpetual licen[cs]e|买断|一次性购买|终身授权)$/i,
 };
@@ -70,6 +71,35 @@ function supportsClaim(d: Deal, field: string, fact: string) {
     default:
       return true;
   }
+}
+
+export function supportsCardClaim(deal: Deal, e: Evidence, page: { url: string; text: string }) {
+  if (
+    ![
+      'priceAmount',
+      'originalAmount',
+      'discountPercent',
+      'discountAmount',
+      'code',
+      'billing',
+      'oneTime',
+      'existingUsers',
+      'noCode',
+      'startsOn',
+      'endsOn',
+    ].includes(e.field) ||
+    /[\r\n\t|｜;；•‧·]/.test(e.quote)
+  )
+    return false;
+  return (
+    supportsClaim(
+      deal,
+      e.field,
+      fold(e.quote)
+        .toLowerCase()
+        .replace(/[.。]$/, ''),
+    ) && !missingMerchantEvidence(deal, [], [e], page).includes(e.field)
+  );
 }
 
 export function supportsScopedClaim(

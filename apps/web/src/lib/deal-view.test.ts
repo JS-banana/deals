@@ -15,6 +15,14 @@ const deal = {
 };
 
 describe('deadline', () => {
+  it('distinguishes an unknown start from a verified live offer without losing its deadline', () => {
+    const t = createTranslator({ locale: 'zh', messages: zh, namespace: 'deal' }) as T;
+    const fmt = createFormatter({ locale: 'zh', timeZone: 'Asia/Shanghai' });
+    const result = deadline({ ...deal, startsOn: null }, new Date('2026-11-20T00:00:00Z'), t, fmt);
+    expect(result.primary).toBe('开始时间待确认');
+    expect(result.secondary).toBeTruthy();
+  });
+
   it('counts remaining merchant calendar days and displays the published date alone', () => {
     const t = createTranslator({ locale: 'en', messages: en, namespace: 'deal' }) as T;
     const fmt = createFormatter({ locale: 'en', timeZone: 'UTC' });

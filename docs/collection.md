@@ -32,21 +32,29 @@
 
 ## 导入与复核
 
-在 `.data/agent-signals/` 下按批次保存 UTF-8 JSONL，一行一个报价。格式示例（虚构域名，不导入）：
+在 `.data/agent-signals/` 下保存 UTF-8 JSONL，一行一个具体报价。以下是虚构的双页样例，展示时使用缩进，写入文件时压成一行。
 
 ```json
 {
   "source": "publisher",
-  "sourceUrl": "https://example.com/sale",
-  "title": "SQL 实战电子书组合包 · 3 本 US$9",
+  "sourceUrl": "https://example.com/winter",
+  "title": "SQL 实战电子书入门包 · 3 本 US$9",
   "quote": "Pay US$9 for these 3 SQL ebooks. Personal use only.",
-  "merchantUrls": ["https://example.com/books/sql-bundle"],
+  "merchantUrls": ["https://example.com/books/sql-bundle", "https://example.com/winter"],
+  "campaignUrl": "https://example.com/winter",
   "publishedAt": null
 }
 ```
 
-`source` 用小写字母、数字和连字符；`sourceUrl` 是发现页，`merchantUrls` 只列对应商品的公开 HTTPS 商家页。活动和商品信息分开时，可同时提交官方活动页和商品页，不能只把活动页写在 `sourceUrl`。`publishedAt` 是原发布时刻，不是采集日或截止日。限制与校验以 `apps/worker/src/import-signals.ts` 为准。
+- `source` 使用小写字母、数字或连字符。`sourceUrl` 仅保留发现出处。`publishedAt` 是原发布时刻，未知留空。
+- 单页能证明报价时，`merchantUrls` 只列该页，省略 `campaignUrl`。活动与商品分开时，把两个同源 HTTPS 地址都列入候选，再用 `campaignUrl` 指定活动页。另一页应是可定位商品和领取入口的页面。只在发现出处放活动链接，服务不会自动重抓该页。只有锚点或跟踪参数变化不能当成两个页面。
+- 旧格式仍可用。恰好两个同源候选时服务独立检查两页，未指定角色时模型选主页面。三个以上候选只核验选中的一页。跨域商城和官网之间的关系需要独立确认。
+- 新域名可按 [V1 身份定位格式](agent-proposals.md#2-商家身份) 提供最多两项 `identity`。只有命中受审查的产品级规则、独立重抓后找到对应产品和真实链接，才能建立身份。不要上传密钥、登录状态、置信度或信任标记。
 
-1. `pnpm worker import-signals --file <path> --dry-run` 只校验输入，不代表商家核验通过。确认目标库和写入授权后去掉 `--dry-run`，记录新增、重复和线索 ID。
-2. `SOURCE_AGENT_COLLECTED_ENABLED=true pnpm worker sync-fast --dry-run --limit 3` 抽查模型结果。该命令处理已入库队列，不读取本地文件；限额按来源计算，先确认其他来源开关和旧积压。仅在试跑时，Agent 线索若恰有两个不同的同源候选页，会用抽取给出的引文独立重抓对照（最多额外两页，每页 2 MiB，不增加模型调用）。`route-preview` 的 `selectedIndex` 是初筛选中页在已存候选中的下标（从 0 开始），`alternateOnly` 列出仅在另一页定位到的引文字段；这不证明该页条款适用。`incomplete` 表示页面未成功核对，`different-origin` 不做跨源对照。正式流程仍只按初筛选中页核验，不自动合并证据。正式执行前按 [数据管线](pipeline.md) 核对自动审批开关；试采时关闭新增、更新和拒绝自动执行。不得绕过提案事务。
-3. 核对运行记录和逐条日志。区分初筛排除、提取跳过、重复、证据不足、重试、待审和实际发布。检查被过滤的典型样本，特别是课程、组合包、教育资格和多档价格。只将已批准、关联公开报价且公开页可见的条目报为上线；过期与当前在售分开计数。报告本轮新发现、旧线索补证、未解决问题与下一轮最值得补的缺口。
+### 执行与反馈
+
+1. `pnpm worker import-signals --file <path> --dry-run` 只检查输入。确认目标库及写入授权后再正式导入，记录新增、重复和线索 ID。
+2. `SOURCE_AGENT_COLLECTED_ENABLED=true pnpm worker sync-fast --dry-run --limit 3` 抽查已入库队列。限额按来源计算，注意其他开关和积压。试跑消耗模型额度。正式试采前关闭三个自动执行开关，详见 [数据管线](pipeline.md)。
+3. 双页试跑的 `route-preview` 使用本次抓取。`selectedIndex` 是主页面在候选中的下标，从 0 开始。`alternateOnly` 表示另一页独有的完整文字单元，`excerptOnly` 表示只在另一页正文中找到的片段。二者均不证明条款适用。访问失败和跨域分别报告 `incomplete`、`different-origin`。
+4. 到 `/admin/signals` 检查最新结果和快照，抽查初筛排除、提取跳过和缺证样本。已有提案需要修订时先核对旧 ID 和新证据，避免改名重复导入。双页提案在后台按「双页复核」筛选，分别核对同商品、档位、币种、地区、活动窗口与续费口径。
+5. 仅将已批准、关联公开报价且详情页可见的记录计入上线。报告当期在售和已结束的数量、新发现、旧稿补证、未解决问题和下一轮缺口。

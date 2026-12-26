@@ -67,11 +67,9 @@ export function requestBody(
   options: CallOptions = {},
 ): Record<string, unknown> {
   const maxTokens = options.maxTokens ?? MAX_OUTPUT_TOKENS;
-  const provider = isOpenAi(config.baseUrl)
-    ? {
-        max_completion_tokens: maxTokens,
-        ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
-      }
+  const openai = isOpenAi(config.baseUrl);
+  const provider = openai
+    ? { max_completion_tokens: maxTokens }
     : { max_tokens: maxTokens, temperature: options.temperature ?? 0.1 };
   return {
     model,
@@ -79,6 +77,7 @@ export function requestBody(
     response_format: { type: 'json_object' },
     ...provider,
     ...config.extraBody,
+    ...(openai && options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
   };
 }
 
@@ -190,6 +189,8 @@ export function createLlm(
       usage?: Usage;
       service_tier?: string;
     };
+    if (isOpenAi(baseUrl) && options.reasoningEffort)
+      bump(stats, `effort:${model}:${options.reasoningEffort}`);
     recordUsage(
       stats,
       model,

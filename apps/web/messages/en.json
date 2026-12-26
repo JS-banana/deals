@@ -48,6 +48,8 @@
   "deal": {
     "billing": {
       "one_time": "one-time payment",
+      "first_month": "first month",
+      "first_term": "first term",
       "first_year": "first year",
       "year": "/ year",
       "month": "/ month"
@@ -85,6 +87,7 @@
       "endsInHours": "{count}h left",
       "daysLeft": "{count, plural, one {# day left} other {# days left}}",
       "endsToday": "Ends today",
+      "unconfirmed": "Start unconfirmed",
       "noEnd": "End date not announced"
     },
     "estimatedValue": "Estimated value {amount}"
@@ -114,7 +117,7 @@
     "all": "All",
     "statusLabel": "Status",
     "status": {
-      "active": "Active",
+      "active": "Not ended",
       "live": "Live",
       "ending": "Ending soon",
       "upcoming": "Upcoming",
@@ -138,7 +141,7 @@
     "genericText": "Compare real prices, renewal terms, coupon codes and deadlines.",
     "seasonSuffix": "Digital Deals",
     "endsOn": "Ends {date}",
-    "subtitleCount": "{count, plural, one {# active deal} other {# active deals}}",
+    "subtitleCount": "{count, plural, one {# unexpired deal} other {# unexpired deals}}",
     "searchButton": "Search",
     "clearSearch": "Clear search",
     "quick": {
@@ -161,26 +164,26 @@
       "upcoming": "Upcoming",
       "ended": "Ended"
     },
-    "dealCount": "{count, plural, one {# active deal} other {# active deals}}",
+    "dealCount": "{count, plural, one {# unexpired deal} other {# unexpired deals}}",
     "open": "View deals",
     "endedNotice": "This event has ended.",
     "viewPastPrices": "View past prices",
     "browseCurrent": "Explore {event}",
-    "browseAllActive": "Browse active deals",
+    "browseAllActive": "Browse unexpired deals",
     "metaTitle": "{name} Deals",
     "metaDescription": "{count, plural, one {# deal} other {# deals}} for {name}, with prices, coupon codes and deadlines. {tagline}"
   },
   "topics": {
     "title": "Browse by topic",
     "text": "Start from what you want to get done.",
-    "count": "{count, plural, one {# active deal} other {# active deals}}",
+    "count": "{count, plural, one {# unexpired deal} other {# unexpired deals}}",
     "open": "Browse"
   },
   "category": {
     "metaTitle": "{name} deals and coupon codes",
     "metaDescription": "Discounts, coupon codes and deadlines for {name}, with renewal and eligibility terms.",
     "text": "Current {name} deals with prices, renewal terms and deadlines.",
-    "count": "{count, plural, one {# active deal} other {# active deals}}"
+    "count": "{count, plural, one {# unexpired deal} other {# unexpired deals}}"
   },
   "product": {
     "metaTitle": "{name} deal and coupon code",
@@ -213,9 +216,9 @@
     "checkedOn": "Checked on {date}.",
     "history": "Deal history",
     "current": "Current",
-    "priceHistory": "Price history",
-    "priceHistoryLabel": "Observed prices range from {min} to {max}",
-    "stablePrice": "Steady at {price} across {count, plural, one {# check} other {# checks}}",
+    "priceHistory": "Verified price history",
+    "priceHistoryLabel": "Verified prices range from {min} to {max}",
+    "stablePrice": "{price} across {count, plural, one {# verified price} other {# verified prices}}",
     "latest": "Latest",
     "lowest": "Lowest",
     "highest": "Highest",

@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { type RawSignal, rawSignals } from '@deals/db';
 import { z } from 'zod';
+import { agentProposalSchema } from './agent-proposal-input.ts';
 import type { Ctx } from './runtime.ts';
 import { fingerprint } from './sources/sync.ts';
 import { httpsLink } from './sources/types.ts';
@@ -22,6 +23,8 @@ const inputSchema = z.object({
   title: z.string().max(500).refine(storableText, 'is blank or has unsupported characters'),
   quote: z.string().max(10_000).refine(storableText, 'is blank or has unsupported characters'),
   merchantUrls: z.array(z.string()).min(1).max(8),
+  campaignUrl: z.string().optional(),
+  identity: agentProposalSchema.shape.identity,
   publishedAt: z.string().nullish(),
   engagement: z.number().optional(),
 });
@@ -53,6 +56,22 @@ export function parseSignalRow(line: string, now = Date.now()) {
   }
   if (!candidates.size) throw new Error('merchantUrls has no eligible HTTPS URL');
 
+  let campaignUrl: string | undefined;
+  if (parsed.data.campaignUrl !== undefined) {
+    const link = httpsLink(parsed.data.campaignUrl);
+    if (!link) throw new Error('invalid campaignUrl');
+    campaignUrl = cleanMerchantUrl(link);
+    const other = [...candidates].find((url) => url !== campaignUrl);
+    if (
+      candidates.size !== 2 ||
+      !candidates.has(campaignUrl) ||
+      !other ||
+      new URL(campaignUrl).port ||
+      new URL(other).origin !== new URL(campaignUrl).origin ||
+      other.split('#')[0] === campaignUrl.split('#')[0]
+    )
+      throw new Error('campaignUrl requires two distinct same-origin merchantUrls');
+  }
   const timestamp = instant.safeParse(publishedAt);
   const time = timestamp.success ? Date.parse(timestamp.data) : NaN;
   const signal: RawSignal = {
@@ -63,6 +82,8 @@ export function parseSignalRow(line: string, now = Date.now()) {
     title,
     rawText: quote,
     candidateUrls: [...candidates],
+    ...(campaignUrl ? { campaignUrl } : {}),
+    ...(parsed.data.identity.length ? { identity: parsed.data.identity } : {}),
     publishedAt: time <= now ? new Date(time).toISOString() : null,
     ...(engagement === undefined ? {} : { engagement }),
   };

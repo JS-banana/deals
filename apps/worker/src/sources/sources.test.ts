@@ -7,6 +7,7 @@ import { triage } from '../triage.ts';
 import { parseReadme } from '../upstream.ts';
 import { missingMerchantEvidence } from '../verify.ts';
 import { hackerNews, reddit, redditConfigured, searchWeb, webSearch } from './community.ts';
+import { githubIssues } from './github-readme.ts';
 import { parseFeed, rss as readFeed } from './rss.ts';
 import type { SourceConfig } from './types.ts';
 
@@ -419,4 +420,38 @@ describe('source contracts', () => {
       'benefitSummary',
     );
   });
+});
+
+it('reads maker issues without granting list trust or ingesting PRs and engineering feedback', async () => {
+  const issue = {
+    number: 35,
+    title: 'New Year Deal: App',
+    body: 'Official https://shop.example/sale (50% off) https://github.com/example/app',
+    created_at: '2026-12-20T02:00:00Z',
+    updated_at: '2026-12-24T03:20:00Z',
+  };
+  const ctx = fixture([
+    issue,
+    { ...issue, number: 36, title: '修复商家页核验' },
+    { ...issue, number: 37, pull_request: { url: 'example' } },
+  ]);
+  const source = {
+    ...config,
+    type: 'github_issue' as const,
+    id: 'github-issues',
+    target: 'JS-banana/deals',
+  };
+  const batch = await githubIssues(
+    { ...ctx, config: { ...ctx.config, githubToken: undefined } },
+    source,
+    null,
+  );
+  expect(batch.cursor).toBe(issue.updated_at);
+  expect(batch.signals).toMatchObject([
+    {
+      sourceType: 'github_issue',
+      candidateUrls: ['https://shop.example/sale'],
+      sourceUrl: 'https://github.com/JS-banana/deals/issues/35',
+    },
+  ]);
 });

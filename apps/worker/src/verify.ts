@@ -15,6 +15,18 @@ export function fold(text: string): string {
     .trim();
 }
 
+/** The label is a verbatim distinct term, not a match inside a longer identifier. */
+export function hasLabel(label: string, textValue: string): boolean {
+  const l = fold(label).toLowerCase();
+  const escaped = l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return (
+    !!l &&
+    new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(
+      fold(textValue).toLowerCase(),
+    )
+  );
+}
+
 export interface Source {
   url: string;
   text: string;
@@ -353,7 +365,7 @@ function dateInQuote(value: string, quote: string, start: boolean) {
   if (/\b(?:not|previously|formerly|originally)\b|原定|并非|未定/i.test(quote)) return false;
   const role = start
     ? /(?:\b(?:starts?|begins?|from|valid|runs?|available|live)\b|开始(?:于)?|自)(?:\s+(?:on|at))?\s*[:：]?\s*$/i
-    : /(?:\b(?:ends?|expires?|until|through|thru|to|after|before|by)\b|截止(?:至|于)?|截至|至|到)(?:\s+(?:on|at))?\s*[:：]?\s*$/i;
+    : /(?:\b(?:ends?|expires?|until(?: the end of)?|through|thru|to|after|before|by)\b|截止(?:至|于)?|截至|至|到)(?:\s+(?:on|at))?\s*[:：]?\s*$/i;
   const bound = (pattern: string) => {
     const dates = new RegExp(`(?<![a-z0-9])${WEEKDAY}(?:${pattern})(?![a-z0-9])`, 'gi');
     for (const match of quote.matchAll(dates)) {
@@ -627,7 +639,7 @@ export function prepaidTerms(deal: Deal, quote: string) {
 }
 
 /** Re-read sensitive values in context, including text omitted by an ellipsis. */
-function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
+function sourceSupports(deal: Deal, evidence: Evidence, text: string, lines: Set<string>): boolean {
   const { field } = evidence;
   const quote = fold(evidence.quote);
   if (
@@ -640,6 +652,24 @@ function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
   ) {
     const term = prepaidRow.exec(quote);
     if (term) return Number(term[2]) === deal.priceAmount;
+  }
+  // A single payment on a dated promotion, followed by the post-sale price.
+  // Never use a recurring renewal, an isolated pair of numbers or another territory.
+  if (
+    (field === 'priceAmount' || field === 'originalAmount') &&
+    deal.billing === 'one_time' &&
+    deal.oneTime &&
+    deal.currency === 'USD' &&
+    deal.endsOn &&
+    text.includes(quote) &&
+    !NON_USD_DOLLAR_CURRENCY.test(text)
+  ) {
+    const pair =
+      /^\$(\d+(?:\.\d{1,2})?)\s*one-time(?:, (?:solo or )?per (?:team )?seat)?, (until \d{1,2} [a-z]{3,9}(?: 20\d{2})?); then \$(\d+(?:\.\d{1,2})?)$/i.exec(
+        quote,
+      );
+    if (pair?.[2] && lines.has(evidence.quote) && dateInQuote(deal.endsOn, pair[2], false))
+      return Number(pair[1]) === deal.priceAmount && Number(pair[3]) === deal.originalAmount;
   }
   if (deal.merchantUrl === evidence.url && text.includes(quote)) {
     if (evidence.url === 'https://trydeals.online/' && deal.offerType === 'bundle') {
@@ -794,6 +824,78 @@ function sourceSupports(deal: Deal, evidence: Evidence, text: string): boolean {
       return text.includes(quote) && matchesTier(deal, evidence.quote);
     }
   }
+  // A verbatim quote with the opposite meaning must not pass on the review score alone.
+  if (field === 'existingUsers') {
+    return (
+      !/new (?:users|customers|accounts|subscribers) only|only (?:for )?new |not (?:available |eligible )?for existing|existing (?:users|customers|accounts) (?:are )?(?:not |ineligible|excluded|cannot)|not (?:for|valid for|open to) (?:current|existing)|仅限新|老用户不可|老用户不适用/i.test(
+        quote,
+      ) &&
+      /existing|current (?:customers|users|subscribers|plan)|renew (?:your|an)|extend your|(?:used|valid|applies|available) for (?:purchasing )?(?:additional seats and )?upgrades|no es una promoción exclusiva para nuevos clientes|老用户|已有|现有|新老|续费/i.test(
+        quote,
+      )
+    );
+  }
+  if (field === 'noCode' && deal.noCode)
+    return (
+      /no (?:promo |coupon |discount )?code|without (?:a )?(?:promo |coupon )?code|(?:discount|price|code|coupon)[^.;!?]{0,65}(?:automatic(?:ally)?|auto[- ]applied)|automatically (?:applied|discounted)|无需(?:输入|使用)?(?:优惠|折扣)?码|自动(?:应用|优惠|折扣)/i.test(
+        quote,
+      ) &&
+      !/\bnot (?:applied )?automatically|\bnot auto[- ]applied|no code (?:will )?work|不自动/i.test(
+        quote,
+      )
+    );
+  if (field === 'billing' || (field === 'oneTime' && deal.oneTime)) {
+    const month = /\bmonth(?:ly)?\b|\/mo\b|月付|每月/i.test(quote);
+    const year = /(?<!new )\b(?:annual(?:ly)?|year(?:ly)?)\b|\/yr\b|年付|每年/i.test(quote);
+    const once =
+      /one[- ]time|one payment|(?:pay|paid) once|licen[cs]e for life|lifetime|perpetual|一次性|买断|终身/i.test(
+        quote,
+      );
+    if (
+      (field === 'oneTime' || deal.billing === 'one_time') &&
+      !once &&
+      (year || month || /subscription|订阅/i.test(quote))
+    )
+      return false;
+    if (deal.billing === 'year' && month && !year) return false;
+    if (deal.billing === 'month' && year && !month) return false;
+    if (deal.billing === 'first_year' && /first month|首月/i.test(quote)) return false;
+    if (deal.billing === 'first_month' && /first year|首年/i.test(quote)) return false;
+    if (deal.billing === 'first_year' && month && !year) return false;
+    if (deal.billing === 'first_month' && year && !month) return false;
+    if (
+      (deal.oneTime || deal.billing === 'one_time') &&
+      /(?:not (?:a )?one[- ]time|not (?:a )?lifetime|renews automatically|自动续费|非买断)/i.test(
+        quote,
+      )
+    )
+      return false;
+  }
+  if (
+    (field === 'priceAmount' || field === 'originalAmount') &&
+    ['year', 'first_year', 'first_term'].includes(deal.billing) &&
+    /(?:\/\s*(?:mo(?:nth)?|月)\b|per month|月均|每月)/i.test(quote) &&
+    !/(?:\/\s*(?:yr|year)|annual total|per year|总价|年费)/i.test(quote)
+  )
+    return false;
+  if (field === 'priceAmount' || field === 'originalAmount' || field === 'discountPercent') {
+    // Identify a conflicting named tier even if the model truncated the SKU out of its quote.
+    const tier = /\b(basic|starter|personal|solo|pro(?: plus)?|team|business|enterprise)\b/i;
+    const expected = tier.exec(deal.plan.zh)?.[1];
+    if (expected) {
+      const found = tier.exec(quote)?.[1];
+      if (found && found.toLowerCase() !== expected.toLowerCase()) return false;
+      if (!found) {
+        const offset = text.indexOf(quote);
+        const prefix = text.slice(Math.max(0, offset - 50), offset);
+        const label =
+          /\b(basic|starter|personal|solo|pro(?: plus)?|team|business|enterprise)\s*:?\s*$/i.exec(
+            prefix,
+          )?.[1];
+        if (label && label.toLowerCase() !== expected.toLowerCase()) return false;
+      }
+    }
+  }
   if (!supports(field, deal, quote)) return false;
   const date = DATE_FIELDS.includes(field);
   const price = field === 'priceAmount' || field === 'originalAmount';
@@ -890,6 +992,7 @@ export function missingMerchantEvidence(
     if (deal[field]) fields.add(field);
   for (const { field } of changes) if (field !== 'checkedOn') fields.add(field);
   const text = fold(page.text);
+  const lines = new Set(page.text.split('\n').map((l) => l.trim()));
   const trial = page.url === deal.merchantUrl && trialFacts(deal, page.text);
   const gaps = [...fields].filter(
     (field) =>
@@ -906,7 +1009,7 @@ export function missingMerchantEvidence(
         if (trial && field === 'benefitSummary' && e.quote === trial.offer)
           return deal.benefitSummary?.zh === trial.summary;
         if (trial && field === 'existingUsers') return e.quote === trial.account;
-        return sourceSupports(deal, e, text);
+        return sourceSupports(deal, e, text, lines);
       }),
   );
   if (!kept.length && !gaps.length) gaps.push('商家引文');

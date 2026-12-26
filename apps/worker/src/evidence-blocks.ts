@@ -1,4 +1,4 @@
-import { load } from 'cheerio';
+import { type CheerioAPI, load } from 'cheerio';
 import type { AgentProposalInput } from './agent-proposal-input.ts';
 import { sha256 } from './util.ts';
 
@@ -13,9 +13,13 @@ type Unit = { tag: string; text: string; block: number | null };
 
 /** Describe where a literal was found, never what it means or whether the merchant is trusted. */
 export function inspectBlocks(html: string, sku: string | null, quotes: Quotes) {
-  const $ = load(html);
+  return locateBlocks(readBlocks(html), sku, quotes);
+}
+
+// Keep a boundary: removing an invisible node between numbers must not join them.
+export function removeHiddenContent($: CheerioAPI) {
   $(
-    'head,script,style,noscript,template,svg,canvas,iframe,[hidden],[inert],[aria-hidden="true" i],input,textarea,select',
+    'script,style,noscript,template,svg,canvas,iframe,[hidden],[inert],[aria-hidden="true" i],input,textarea,select',
   ).replaceWith('<br>');
   $('[style]')
     .filter((_, el) =>
@@ -24,6 +28,12 @@ export function inspectBlocks(html: string, sku: string | null, quotes: Quotes) 
       ),
     )
     .replaceWith('<br>');
+}
+
+export function readBlocks(html: string) {
+  const $ = load(html);
+  $('head').remove();
+  removeHiddenContent($);
   const elements = $('body *');
   if (elements.length > 12000) throw new Error(UNSUPPORTED);
   // Prevent pathological recursive text extraction and expensive traversal on hostile markup.
@@ -82,15 +92,30 @@ export function inspectBlocks(html: string, sku: string | null, quotes: Quotes) 
     const node = $(el);
     const text = unitText(el);
     if (!text || text.length > 2000) continue;
-    units.push({ tag: el.name, text, block: owners.get(node.closest('article,tr')[0]) ?? null });
+    const struck = node.closest('del,s').get(0);
+    units.push({
+      tag: struck && 'name' in struck ? struck.name : el.name,
+      text,
+      block: owners.get(node.closest('article,tr')[0]) ?? null,
+    });
   }
-  const matching = blocks.flatMap((b, i) => (b.label === sku ? [i] : []));
   const structureHash = sha256(JSON.stringify({ version: 1, blocks, units }));
+  return { blocks, units, structureHash };
+}
+
+export function locateBlocks(
+  structure: ReturnType<typeof readBlocks>,
+  sku: string | null,
+  quotes: { field: string; quote: string }[],
+) {
+  const { blocks, units, structureHash } = structure;
+  const matching = blocks.flatMap((b, i) => (b.label === sku ? [i] : []));
   return {
     structureVersion: 1,
     structureHash,
     fields: quotes.map(({ field, quote }) => {
-      const hits = units.filter((u) => u.text === compact(quote));
+      const literal = compact(quote);
+      const hits = units.filter((u) => u.text === literal);
       const inTarget = hits.find((u) => u.block !== null && matching.includes(u.block));
       const other = hits.find((u) => u.block !== null && !matching.includes(u.block));
       // No inference of global applicability. A repeated label cannot identify one SKU.

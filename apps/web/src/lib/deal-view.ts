@@ -1,4 +1,5 @@
 import {
+  billingIssue,
   CATEGORIES,
   type CategorySlug,
   calendarDay,
@@ -6,6 +7,7 @@ import {
   type DealEvent,
   type DealView,
   dealState,
+  discountIssue,
   effectiveDiscountPercent,
   formatMoney,
   isEndingSoon,
@@ -100,6 +102,7 @@ export function deadline(d: Parameters<typeof dealState>[0], now: Date, t: T, fm
   if (state === 'ended') {
     return { primary: t('deadline.ended'), secondary, tone: 'muted' };
   }
+  if (state === 'unknown') return { primary: t('deadline.unconfirmed'), secondary, tone: 'muted' };
   if (state === 'upcoming') {
     let primary = t('deadline.startsToday');
     if (d.startsAt) {
@@ -158,14 +161,15 @@ export function priceParts(d: DealView, locale: Locale, t: T): PriceParts {
   const money = (amount: number | null) =>
     amount !== null && d.currency ? formatMoney(amount, d.currency, locale) : null;
   let discount: string | null = null;
-  if (d.discountPercent !== null) discount = t('off', { percent: d.discountPercent });
+  if (discountIssue(d)) discount = null;
+  else if (d.discountPercent !== null) discount = t('off', { percent: d.discountPercent });
   else if (d.discountAmount !== null && money(d.discountAmount))
     discount = t('save', { amount: money(d.discountAmount) ?? '' });
   else {
     const percent = effectiveDiscountPercent(d);
     if (percent && percent > 0) discount = t('off', { percent });
   }
-  const unit = d.billing === 'other' ? null : t(`billing.${d.billing}`);
+  const unit = d.billing === 'other' || billingIssue(d) ? null : t(`billing.${d.billing}`);
   const planSaysUnit = unit && pick(d.plan, locale).toLowerCase().includes(unit.toLowerCase());
   return {
     benefit:

@@ -36,6 +36,25 @@ describe('payment frequency is independent of entitlement', () => {
     const oneTime = locale === 'en' ? 'one-time payment' : '一次性付费';
     const yearly = locale === 'en' ? '/ year' : '/ 年';
 
+    it('does not present an introductory month as a year or repeat an inconsistent percentage', () => {
+      const base = paymentDeals[0];
+      if (!base) throw new Error('missing fixture');
+      const deal = {
+        ...base,
+        plan: { zh: 'Starter 月付 · 首月', en: 'Starter monthly · first month' },
+        billing: 'first_year' as const,
+        oneTime: false,
+        priceAmount: 11,
+        originalAmount: 19,
+        discountPercent: 40,
+      };
+      expect(priceParts(deal, locale, t)).toMatchObject({ unit: null, discount: null });
+      expect(
+        priceParts({ ...deal, priceAmount: 1, originalAmount: 10, discountPercent: 95 }, locale, t)
+          .discount,
+      ).toBeNull();
+    });
+
     it(`presents the filter and quick link as payment choices (${locale})`, () => {
       expect(messages.discover.lifetime.toLowerCase()).toBe(oneTime);
       expect(messages.hero.quick.lifetime).toBe(

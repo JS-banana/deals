@@ -1,3 +1,4 @@
+import { billingIssue, calendarDay, discountIssue } from '@deals/core';
 import type {
   AuditInputs,
   Evidence,
@@ -5,7 +6,9 @@ import type {
   ProposalPayload,
   ShadowDecision,
 } from '@deals/db';
+import { eq, pageSnapshots } from '@deals/db';
 import { z } from 'zod';
+import { endNotice } from './agent-evidence.ts';
 import { zodParse } from './llm.ts';
 import { AUDIT_SYSTEM, auditUser } from './prompts.ts';
 import { type Config, type Ctx, today } from './runtime.ts';
@@ -15,7 +18,6 @@ import {
   hasBenefitEvidence,
   missingMerchantEvidence,
   prepaidTerms,
-  statesOfferEnded,
   stripUnverified,
   verifyEvidence,
 } from './verify.ts';
@@ -37,10 +39,26 @@ export interface AuditCandidate {
   auditInputs: AuditInputs;
 }
 
+// A read-only replay must use exactly the second capture reviewed at intake.
+export async function relatedText(ctx: Pick<Ctx, 'db'>, ref: AuditInputs['related']) {
+  if (!ref?.snapshotId) return undefined;
+  const [snapshot] = await ctx.db
+    .select({
+      text: pageSnapshots.text,
+      hash: pageSnapshots.contentHash,
+      url: pageSnapshots.finalUrl,
+    })
+    .from(pageSnapshots)
+    .where(eq(pageSnapshots.id, ref.snapshotId));
+  if (snapshot?.hash !== ref.hash || snapshot.url !== ref.url) return undefined;
+  return snapshot.text ?? undefined;
+}
+
 export async function auditProposal(
   ctx: Pick<Ctx, 'reviewLlm' | 'signal' | 'log'>,
   candidate: AuditCandidate,
   pageText: string,
+  relatedText?: string,
 ) {
   const { payload, changes, evidence, auditInputs } = candidate;
   try {
@@ -54,6 +72,9 @@ export async function auditProposal(
         auditInputs.upstreamText,
         payload.deal.checkedOn || today(),
         auditInputs.sourceTrust,
+        auditInputs.related && relatedText
+          ? { url: auditInputs.related.url, text: relatedText, role: auditInputs.related.role }
+          : undefined,
       ),
       reasoningEffort: 'medium',
       parse: zodParse(auditSchema),
@@ -71,9 +92,6 @@ export function decideProposal(
   audit: AuditResult | null,
   policy: Config['auto'],
 ): ShadowDecision {
-  if (!audit)
-    return { action: 'manual_review', score: null, summary: '审校模型不可用', issues: [] };
-  const score = Math.min(audit.score, audit.dims.accuracy, audit.dims.billingAndTerms);
   const { dropped, notes, sourceTrust, merchantUrl, upstreamText } = candidate.auditInputs;
   const merchant = { url: merchantUrl, text: pageText };
   const gaps = missingMerchantEvidence(
@@ -82,7 +100,15 @@ export function decideProposal(
     candidate.evidence,
     merchant,
   );
-  const issues = [...audit.issues, ...notes];
+  const issues = [...(audit?.issues ?? []), ...notes];
+  const scopeConflict = candidate.auditInputs.scope?.some(
+    (hit) =>
+      hit.location === 'other_block' ||
+      hit.location === 'ambiguous_sku' ||
+      (hit.field === 'priceAmount' && ['del', 's'].includes(hit.element ?? '')),
+  );
+  if (scopeConflict) issues.push('商家档位或价格角色冲突');
+  if (candidate.auditInputs.related) issues.push('双页取证待复核，需确认同一商品、活动和适用范围');
   if (gaps.length) issues.push(`缺少对应商家原文：${gaps.join('、')}`);
   const curated = sourceTrust === 'curated';
   const curatedCreate = curated && candidate.changes.length === 0;
@@ -109,26 +135,50 @@ export function decideProposal(
         prepaidTerms(deal, e.quote)?.zh === deal.terms.zh,
     );
   });
-  if (contracts.length) {
-    issues.push(`条款变更需人工核对：${contracts.map((c) => c.field).join('、')}`);
+  if (!audit) return { action: 'manual_review', score: null, summary: '审校模型不可用', issues };
+  const score = Math.min(audit.score, audit.dims.accuracy, audit.dims.billingAndTerms);
+  if (contracts.length || scopeConflict || candidate.auditInputs.related) {
+    if (contracts.length)
+      issues.push(`条款变更需人工核对：${contracts.map((c) => c.field).join('、')}`);
     return { action: 'manual_review', score, issues, summary: audit.summary };
   }
   const rejected = audit.verdict === 'reject' && score < policy.rejectBelow;
-  if (
-    !dropped &&
-    !notes.length &&
-    (curated ? rejected : !gaps.length && (rejected || audit.dims.relevance < 50))
-  ) {
+  if (!dropped && !notes.length && rejected && (curated || !gaps.length)) {
     return { action: 'auto_reject', score, issues, summary: audit.summary };
   }
+  if (audit.dims.relevance < 50) {
+    issues.push('品类评分过低，需核对收录范围');
+    return { action: 'manual_review', score, issues, summary: audit.summary };
+  }
   const ended =
-    curatedCreate &&
-    pageText.split('\n').some((line) => line.length <= 240 && statesOfferEnded(line));
-  if (ended) issues.push('商家页明确优惠已结束');
+    !deal.observedEndedAt &&
+    endNotice(pageText, candidate.auditInputs.merchantPlan ?? null) !== null;
+  if (ended) issues.push('商家页有结束声明，需核对适用范围');
+  const facts = deal.observedEndedAt
+    ? []
+    : [discountIssue(deal), billingIssue(deal)].filter((issue): issue is string => !!issue);
+  // A precise boundary must describe the same local sale date. Exclusive midnight
+  // may close the preceding inclusive day; a genuine next-day clock time cannot.
+  if (!deal.observedEndedAt && deal.dateZone) {
+    for (const [label, date, instant] of [
+      ['开始', deal.startsOn, deal.startsAt],
+      ['截止', deal.endsOn, deal.endsAt],
+    ] as const) {
+      if (!date || !instant) continue;
+      const at = new Date(instant);
+      if (
+        calendarDay(at, deal.dateZone) !== date &&
+        !(label === '截止' && calendarDay(new Date(at.getTime() - 1), deal.dateZone) === date)
+      )
+        facts.push(`${label}日期与商家当地时刻不一致`);
+    }
+  }
+  issues.push(...facts);
   if (
     acceptableDrops &&
     !notes.length &&
     !ended &&
+    !facts.length &&
     audit.verdict === 'approve' &&
     score >= policy.minScore &&
     candidate.confidence >= 0.8 &&

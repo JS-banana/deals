@@ -16,7 +16,7 @@ import {
   translateSystem,
 } from './prompts.ts';
 import { loadConfig } from './runtime.ts';
-import { matchesTier, missingMerchantEvidence } from './verify.ts';
+import { hasLabel, matchesTier, missingMerchantEvidence } from './verify.ts';
 
 function merchantGaps(item: AuditCandidate, text: string) {
   return missingMerchantEvidence(item.payload.deal, item.changes, item.evidence, {
@@ -31,7 +31,7 @@ const upstream = 'https://community.example/item';
 const evidence: Evidence[] = [
   { field: 'priceAmount', quote: 'Pro now USD 19', url: merchant },
   { field: 'originalAmount', quote: 'regular USD 29', url: merchant },
-  { field: 'discountPercent', quote: '20% off', url: merchant },
+  { field: 'discountPercent', quote: '34% off', url: merchant },
   { field: 'discountAmount', quote: 'save 10 USD', url: merchant },
   { field: 'code', quote: 'enter SAVE20', url: merchant },
   { field: 'endsOn', quote: 'Ends December 1, 2026', url: merchant },
@@ -58,7 +58,7 @@ const candidate: AuditCandidate = {
       originalAmount: 29,
       currency: 'USD',
       billing: 'other',
-      discountPercent: 20,
+      discountPercent: 34,
       discountAmount: 10,
       code: 'SAVE20',
       noCode: false,
@@ -97,7 +97,128 @@ const audit: AuditResult = {
 const decide = (result: AuditResult | null, item = candidate, text = page) =>
   decideProposal(item, text, result, policy);
 
+describe('commercial facts survive even an overconfident reviewer', () => {
+  it.each([
+    ['contradictory saving', { discountPercent: 20 }, 'discountPercent', '20% off'],
+    ['amount in another tier', { plan: { zh: 'Pro', en: '' } }, 'priceAmount', 'Team now USD 19'],
+    ['new customers only', { existingUsers: true }, 'existingUsers', 'New customers only.'],
+    ['annual vs monthly', { billing: 'year' }, 'billing', 'Billed monthly'],
+    [
+      'annual price from monthly equivalent',
+      { billing: 'first_year' },
+      'priceAmount',
+      'Pro now USD 19/mo billed annually',
+    ],
+    [
+      'renewing one-time payment',
+      { billing: 'month', oneTime: true },
+      'billing',
+      'Monthly subscription',
+    ],
+    ['code required', { noCode: true, code: null }, 'noCode', 'Coupon code required.'],
+  ] as const)('holds %s', (_, patch, field, quote) => {
+    const item: AuditCandidate = {
+      ...candidate,
+      payload: { ...candidate.payload, deal: { ...candidate.payload.deal, ...patch } },
+      evidence: [...evidence.filter((e) => e.field !== field), { field, quote, url: merchant }],
+    };
+    const text = [page, quote].join('\n');
+    if (field === 'priceAmount') expect(merchantGaps(item, text)).toContain(field);
+    expect(decide(audit, item, text).action).toBe('manual_review');
+  });
+  it.each([
+    ['billing', { billing: 'one_time' }, 'New Year sale price $19, paid once'],
+    ['oneTime', { oneTime: true }, 'A license for life. No subscription.'],
+    [
+      'existingUsers',
+      { existingUsers: true },
+      'Upgrade by paying the difference from your current plan.',
+    ],
+    [
+      'existingUsers',
+      { existingUsers: true },
+      'The discount can be used for purchasing additional seats and upgrades but not for extensions.',
+    ],
+    ['noCode', { noCode: true, code: null }, 'Coupon code: Auto-applied'],
+  ] as const)('keeps unambiguous merchant confirmations of %s', (field, patch, quote) => {
+    const item: AuditCandidate = {
+      ...candidate,
+      payload: { ...candidate.payload, deal: { ...candidate.payload.deal, ...patch } },
+      evidence: [...evidence, { field, quote, url: merchant }],
+    };
+    expect(merchantGaps(item, [page, quote].join('\n'))).not.toContain(field);
+  });
+
+  it('does not approve a deadline from a different local calendar day', () => {
+    const end = '2026-12-01T23:59:00-08:00';
+    const more = [
+      { field: 'dateZone', url: merchant, quote: 'UTC' },
+      { field: 'endsAt', url: merchant, quote: `Ends ${end}` },
+    ];
+    const item = {
+      ...candidate,
+      payload: {
+        ...candidate.payload,
+        deal: { ...candidate.payload.deal, dateZone: 'UTC', endsAt: end },
+      },
+      evidence: [...candidate.evidence, ...more],
+    };
+    const outcome = decide(audit, item, [page, ...more.map((e) => e.quote)].join('\n'));
+    expect(outcome.action).toBe('manual_review');
+    expect(outcome.issues).toContain('截止日期与商家当地时刻不一致');
+  });
+  it('holds a standard sale with an explicit end notice', () => {
+    expect(decide(audit, candidate, `${page}\nThis offer has ended.`).action).toBe('manual_review');
+  });
+});
+
 describe('merchant field evidence', () => {
+  it('verifies a dated one-time sale and post-sale price without turning renewal into original price', () => {
+    const price = '$20.30one-time, solo or per team seat, until 4 Jan; then $29';
+    const duration = 'From 2 Dec 2026 until the end of 4 Jan 2027, Pacific time.';
+    const claims = ['priceAmount', 'originalAmount', 'endsOn'].map((field) => ({
+      field,
+      quote: field === 'endsOn' ? duration : price,
+      url: merchant,
+    }));
+    const deal = {
+      ...candidate.payload.deal,
+      billing: 'one_time' as const,
+      oneTime: true,
+      endsOn: '2027-01-04',
+      priceAmount: 20.3,
+      originalAmount: 29,
+    };
+    const check = (text: string, d: Deal = deal) =>
+      missingMerchantEvidence(d, [], claims, {
+        url: merchant,
+        text: [text, duration].join('\n'),
+      }).filter((f) => claims.some((c) => c.field === f));
+    expect(check(price)).toEqual([]);
+    expect(check(`${price}9`)).toContain('originalAmount');
+    expect(check(`${price}/mo`)).toContain('originalAmount');
+    expect(check(`CAD ${price}`)).toContain('originalAmount');
+    expect(check(price, { ...deal, endsOn: '2027-02-04' })).toContain('priceAmount');
+    expect(check(price, { ...deal, billing: 'month' })).toContain('originalAmount');
+  });
+
+  it('keeps every positive extraction example consistent with merchant verification', () => {
+    const examples = [...EXTRACT_SYSTEM.matchAll(/PAGE: ([^\n]+)\nOUTPUT:\n([^\n]+)/g)];
+    expect(examples.length).toBeGreaterThan(0);
+    for (const [, text, raw] of examples) {
+      const { deal, evidence: quotes } = JSON.parse(raw ?? '{}');
+      expect(hasLabel(deal.merchantPlan, deal.plan)).toBe(true);
+      expect(
+        missingMerchantEvidence(
+          deal,
+          [],
+          quotes.map((e: Evidence) => ({ ...e, url: merchant })),
+          { url: merchant, text: text ?? '' },
+        ),
+      ).toEqual([]);
+    }
+  });
+
   it('binds Lizhi UTC countdown, local calendar date and display zone to one instant', () => {
     const url = 'https://lizhi.shop/products/tool';
     const quote = '活动倒计时截止：2026-12-25T15:59:59.000Z (Unix 1798214399)';
@@ -619,7 +740,9 @@ describe('shadow decisions and execution', () => {
       score: 73,
     });
     expect(decide({ ...audit, verdict: 'reject', score: 60 }).action).toBe('manual_review');
-    expect(decide({ ...audit, dims: { ...audit.dims, relevance: 49 } }).action).toBe('auto_reject');
+    expect(decide({ ...audit, dims: { ...audit.dims, relevance: 49 } }).action).toBe(
+      'manual_review',
+    );
     expect(decide(null)).toMatchObject({ action: 'manual_review', score: null });
   });
   it('keeps model issues, discarded evidence, deterministic notes and low confidence in review', () => {
@@ -1009,7 +1132,7 @@ describe('curated approvals', () => {
     ).toBe('auto_reject');
     expect(
       decide({ ...audit, dims: { ...audit.dims, relevance: 49 } }, curatedRow, merchantText).action,
-    ).toBe('auto_approve');
+    ).toBe('manual_review');
   });
 });
 

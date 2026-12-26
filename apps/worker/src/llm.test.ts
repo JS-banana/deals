@@ -57,6 +57,15 @@ describe('requestBody (provider param mapping)', () => {
     expect(body).not.toHaveProperty('max_tokens');
   });
 
+  it('honors a per-task effort over an environment default, preserving other settings', () => {
+    const cfg = { ...openai, extraBody: { reasoning_effort: 'high', service_tier: 'default' } };
+    expect(requestBody(cfg, 'gpt-6.1-terra', messages, { reasoningEffort: 'low' })).toMatchObject({
+      reasoning_effort: 'low',
+      service_tier: 'default',
+    });
+    expect(requestBody(cfg, 'gpt-6.1-terra', messages).reasoning_effort).toBe('high');
+  });
+
   it('omits reasoning_effort for OpenAI when not requested', () => {
     expect(requestBody(openai, 'gpt-5.5', messages)).not.toHaveProperty('reasoning_effort');
   });

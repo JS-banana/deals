@@ -41,6 +41,42 @@ describe('parseSignalRow', () => {
     });
   });
 
+  it('accepts an explicit campaign only for a distinct submitted same-origin document', () => {
+    const campaignUrl = 'https://merchant.example/sale';
+    const merchantUrls = [campaignUrl, ...input.merchantUrls];
+    expect(parse({ campaignUrl, merchantUrls })).toMatchObject({
+      campaignUrl,
+      candidateUrls: merchantUrls,
+    });
+    for (const urls of [
+      [...input.merchantUrls],
+      [campaignUrl, 'https://other.example/x'],
+      [campaignUrl, `${campaignUrl}#plan`],
+      [campaignUrl, `${campaignUrl}?utm_source=x`],
+    ]) {
+      expect(() => parse({ campaignUrl, merchantUrls: urls })).toThrow('campaignUrl');
+    }
+  });
+
+  it('accepts authority locators but never a client trust status', () => {
+    const locator = {
+      authorityUrl: 'https://publisher.example/blog',
+      linkUrl: 'https://merchant.example/',
+    };
+    const signal = parse({
+      identity: [locator],
+      curated: true,
+      trustedHosts: ['merchant.example'],
+    });
+    expect(signal.identity).toEqual([locator]);
+    expect(signal).not.toHaveProperty('curated');
+    expect(signal).not.toHaveProperty('trustedHosts');
+    expect(() => parse({ identity: [{ ...locator, status: 'verified' }] })).toThrow();
+    expect(() =>
+      parse({ identity: [{ ...locator, authorityUrl: 'https://localhost/' }] }),
+    ).toThrow();
+  });
+
   it('uses the same fingerprint as sync for the mapped signal', () => {
     const row = parseSignalRow(JSON.stringify(input));
     expect(row).toMatchObject({

@@ -19,6 +19,7 @@ import {
   pageSnapshots,
   priceObservations,
   proposals,
+  signalResults,
   sql,
 } from '@deals/db';
 import { z } from 'zod';
@@ -242,9 +243,18 @@ export async function checkDeal(
   );
   const result = await ctx.extractLlm.json({
     system: RECHECK_SYSTEM,
+    reasoningEffort: 'medium',
     user: recheckUser(
       day,
-      { ...current, plan: before.plan.zh, offerType: before.offerType, offerKey: before.offerKey },
+      {
+        ...current,
+        plan: before.plan.zh,
+        offerType: before.offerType,
+        offerKey: before.offerKey,
+        billing: before.billing,
+        oneTime: before.oneTime,
+        existingUsers: before.existingUsers,
+      },
       {
         url: page.url,
         title: page.title,
@@ -544,6 +554,17 @@ export const recheck: Job = async (ctx) => {
   const priority = new Set(
     reports.filter((r) => r.at.getTime() > (lastAt.get(r.id) ?? 0)).map((r) => r.id),
   );
+  // A new lead about a known offer can request a fresh check, never change published facts.
+  const leads = await ctx.db
+    .select({ details: signalResults.details, at: signalResults.createdAt })
+    .from(signalResults)
+    .where(
+      sql`${signalResults.reason}='existing-offer-change' and ${signalResults.createdAt} > now() - interval '7 days'`,
+    );
+  for (const { details, at } of leads) {
+    if (details.dealId && at.getTime() > (lastAt.get(details.dealId) ?? 0))
+      priority.add(details.dealId);
+  }
   active.sort(
     (a, b) =>
       Number(priority.has(b.id)) - Number(priority.has(a.id)) ||

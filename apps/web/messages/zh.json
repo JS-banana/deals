@@ -48,6 +48,8 @@
   "deal": {
     "billing": {
       "one_time": "一次性付费",
+      "first_month": "首月",
+      "first_term": "首期",
       "first_year": "首年",
       "year": "/ 年",
       "month": "/ 月"
@@ -85,6 +87,7 @@
       "endsInHours": "还有 {count} 小时",
       "daysLeft": "还有 {count} 天",
       "endsToday": "今天结束",
+      "unconfirmed": "开始时间待确认",
       "noEnd": "截止日期未公布"
     },
     "estimatedValue": "价值约 {amount}"
@@ -114,7 +117,7 @@
     "all": "全部",
     "statusLabel": "状态",
     "status": {
-      "active": "有效",
+      "active": "未结束",
       "live": "进行中",
       "ending": "即将结束",
       "upcoming": "未开始",
@@ -138,7 +141,7 @@
     "genericText": "按用途比较实付价格、续费条件、优惠码和截止日期。",
     "seasonSuffix": "数字产品与服务优惠",
     "endsOn": "截止 {date}",
-    "subtitleCount": "收录 {count} 条有效优惠",
+    "subtitleCount": "收录 {count} 条未结束的优惠",
     "searchButton": "搜索",
     "clearSearch": "清除搜索",
     "quick": {
@@ -161,26 +164,26 @@
       "upcoming": "即将开始",
       "ended": "已结束"
     },
-    "dealCount": "{count} 条有效优惠",
+    "dealCount": "{count} 条未结束的优惠",
     "open": "查看优惠",
     "endedNotice": "该活动已结束。",
     "viewPastPrices": "查看往期价格",
     "browseCurrent": "查看{event}",
-    "browseAllActive": "查看当前有效优惠",
+    "browseAllActive": "查看未结束的优惠",
     "metaTitle": "{name}优惠汇总",
     "metaDescription": "{name}优惠汇总，共 {count} 条，含实付价格、优惠码与截止日期。{tagline}"
   },
   "topics": {
     "title": "按主题浏览",
     "text": "从你想解决的问题出发，挑选产品与服务。",
-    "count": "{count} 条有效优惠",
+    "count": "{count} 条未结束的优惠",
     "open": "查看"
   },
   "category": {
     "metaTitle": "{name}优惠与折扣码",
     "metaDescription": "{name}类优惠、折扣码与截止日期，标明续费与资格条件。",
     "text": "{name}类当前优惠，价格、续费条件与截止日期一目了然。",
-    "count": "{count} 条有效优惠"
+    "count": "{count} 条未结束的优惠"
   },
   "product": {
     "metaTitle": "{name} 优惠与折扣码",
@@ -213,9 +216,9 @@
     "checkedOn": "核对于 {date}。",
     "history": "活动记录",
     "current": "当前",
-    "priceHistory": "价格记录",
-    "priceHistoryLabel": "观测价格介于 {min} 和 {max} 之间",
-    "stablePrice": "价格稳定在 {price}（已监测 {count} 次）",
+    "priceHistory": "已核实价格记录",
+    "priceHistoryLabel": "已核实价格介于 {min} 和 {max} 之间",
+    "stablePrice": "{count} 次核实的价格均为 {price}",
     "latest": "最新",
     "lowest": "最低",
     "highest": "最高",

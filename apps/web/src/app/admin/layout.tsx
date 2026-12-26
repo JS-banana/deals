@@ -18,6 +18,7 @@ export const dynamic = 'force-dynamic';
 
 const links = [
   { href: '/admin', label: '待审核' },
+  { href: '/admin/signals', label: '线索' },
   { href: '/admin/deals', label: '优惠' },
   { href: '/admin/events', label: '活动' },
   { href: '/admin/runs', label: '运行记录' },

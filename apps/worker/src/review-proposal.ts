@@ -1,4 +1,15 @@
-import { approveProposal, fileProposal, rejectProposal } from '@deals/db';
+import {
+  and,
+  approveProposal,
+  eq,
+  fileProposal,
+  isNull,
+  proposals,
+  rawSignals,
+  rejectProposal,
+  type SignalTrace,
+  signalResults,
+} from '@deals/db';
 import { type AuditCandidate, auditProposal, decideProposal, shouldExecute } from './audit.ts';
 import type { Ctx } from './runtime.ts';
 import { translatePayload } from './translate.ts';
@@ -19,10 +30,12 @@ export async function reviewProposal(
   ctx: Ctx,
   proposal: Submission,
   pageText: string,
-  origin?: 'recheck-update',
+  origin?: 'recheck-update' | { trace: SignalTrace; relatedText?: string },
 ): Promise<boolean> {
-  const audit = await auditProposal(ctx, proposal, pageText);
+  const intake = typeof origin === 'object' ? origin : undefined;
+  const audit = await auditProposal(ctx, proposal, pageText, intake?.relatedText);
   const decision = decideProposal(proposal, pageText, audit, ctx.config.auto);
+  if (intake) intake.trace.details.decision = decision.action;
   ctx.log(
     `${proposal.payload.product.name}: ${decision.action} (${decision.score ?? '—'}) ${[decision.summary, ...decision.issues].join('；')}`,
   );
@@ -61,6 +74,32 @@ export async function reviewProposal(
       dedupeKey,
       shadowDecision: decision,
     });
+    if (intake) {
+      if (id === null) {
+        const [prior] = await tx
+          .select({ id: proposals.id })
+          .from(proposals)
+          .where(eq(proposals.dedupeKey, dedupeKey));
+        intake.trace.proposalId = prior?.id ?? null;
+      } else intake.trace.proposalId = id;
+      const { signalId } = intake.trace;
+      if (signalId !== null) {
+        // Prevent a successful publication from losing its originating signal on worker restart.
+        const [claimed] = await tx
+          .update(rawSignals)
+          .set({ processedAt: new Date() })
+          .where(and(eq(rawSignals.id, signalId), isNull(rawSignals.processedAt)))
+          .returning({ id: rawSignals.id });
+        if (!claimed || !intake.trace.proposalId)
+          throw new Error('signal or proposal changed during review');
+        await tx.insert(signalResults).values({
+          ...intake.trace,
+          signalId,
+          outcome: id === null ? 'duplicate' : 'proposal',
+          reason: id === null ? 'duplicates' : 'proposals',
+        });
+      }
+    }
     if (id === null) return null;
     if (!execute) return 'pendingReview';
     if (decision.action === 'auto_reject') {

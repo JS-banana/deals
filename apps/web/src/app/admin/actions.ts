@@ -1,6 +1,13 @@
 'use server';
 
-import { dealSchema, eventSchema, PUBLISH_STATUS, productSchema } from '@deals/core';
+import {
+  billingIssue,
+  dealSchema,
+  discountIssue,
+  eventSchema,
+  PUBLISH_STATUS,
+  productSchema,
+} from '@deals/core';
 import {
   and,
   approveProposal,
@@ -205,6 +212,8 @@ export async function saveDealAction(_prev: FormState, fd: FormData): Promise<Fo
   );
   if ('state' in parsed) return parsed.state;
   const { product, deal } = parsed.data;
+  const issue = discountIssue(deal) ?? billingIssue(deal);
+  if (issue) return { error: issue };
   try {
     await db.transaction(async (tx) => {
       await tx.update(products).set(product).where(eq(products.id, existing.id));
