@@ -16,11 +16,13 @@ import { reviewPending } from './review-pending.ts';
 import { createRuntime, type Job, type JobOptions, log, type Runtime, runJob } from './runtime.ts';
 import { syncSources } from './sources/sync.ts';
 import { translate, translateEval } from './translate.ts';
+import { triageEval } from './triage-eval.ts';
 
 const JOBS: Record<string, Job> = {
   translate,
   'translate-eval': translateEval,
   'audit-eval': auditEval,
+  'triage-eval': triageEval,
   'review-pending': reviewPending,
   'refresh-bundles': refreshBundles,
   'revise-pending': refreshBundles,
@@ -40,7 +42,7 @@ const JOBS: Record<string, Job> = {
   'notify-offers': notifyOffers,
 };
 
-const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|review-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|review-agent-proposals|inspect-agent-evidence|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|triage-eval|review-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|review-agent-proposals|inspect-agent-evidence|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
   close-stale --dry-run | close-stale --ids 12,13
   revise-pending --ids 12,13 [--dry-run]
   refresh-renewals --ids 12,13 [--dry-run]
@@ -51,7 +53,7 @@ const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|revi
   review-agent-proposals --file <path> [--dry-run] (always read-only)
   inspect-agent-evidence --file <JSON path> (always read-only; no DB or model)
   translate [--limit N] [--refresh] [--dry-run]
-  translate-eval | audit-eval [--sample N]`;
+  translate-eval | audit-eval | triage-eval [--sample N]`;
 
 /** Each daily stage records its outcome before the next stage starts. */
 async function daily(rt: Runtime, options: JobOptions) {
@@ -160,6 +162,12 @@ function parseArgs(argv: string[]) {
       Object.keys(options).some((k) => k !== 'dryRun' && k !== 'ids'))
   )
     throw new Error(`${name} requires --ids 12,13 [--dry-run]`);
+  if (
+    name === 'triage-eval' &&
+    (Object.keys(options).some((key) => key !== 'sample' && key !== 'dryRun') ||
+      (options.sample ?? 15) > 300)
+  )
+    throw new Error('triage-eval [--sample 1–300]');
   if (name === 'import-signals' && !options.file)
     throw new Error('import-signals requires --file <path>');
   if (name === 'review-agent-proposals' || name === 'inspect-agent-evidence') {
@@ -183,7 +191,8 @@ try {
   const { name, options } = parseArgs(process.argv.slice(2));
   if (!name) throw new Error(USAGE);
   // The evaluation only reports; it never records a run or writes fields.
-  if (name === 'translate-eval' || name === 'audit-eval') options.dryRun = true;
+  if (name === 'translate-eval' || name === 'audit-eval' || name === 'triage-eval')
+    options.dryRun = true;
   if (name === 'inspect-agent-evidence' && options.file) {
     const report = await runEvidencePreflight(options.file, controller.signal);
     console.log(JSON.stringify(report));

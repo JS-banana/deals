@@ -8,6 +8,8 @@ import {
   pipelineRuns,
   products,
   proposals,
+  rawSignals,
+  signalResults,
   sql,
   syncState,
   webhookSubscriptions,
@@ -64,6 +66,21 @@ export const digest: Job = async (ctx) => {
     })
     .from(proposals);
   Object.assign(ctx.stats, counts);
+  const [backlog] = await ctx.db
+    .select({
+      waiting: sql<number>`count(*) filter(where attempts<3)::int`,
+      backlogExhausted: sql<number>`count(*) filter(where attempts>=3)::int`,
+      delayed: sql<number>`count(*) filter(where attempts<3 and created_at<${since})::int`,
+    })
+    .from(rawSignals)
+    .where(sql`processed_at is null`);
+  Object.assign(ctx.stats, backlog);
+  const intake = await ctx.db
+    .select({ outcome: signalResults.outcome, count: sql<number>`count(*)::int` })
+    .from(signalResults)
+    .where(sql`created_at >= ${since}`)
+    .groupBy(signalResults.outcome);
+  for (const row of intake) ctx.stats[`attempts:${row.outcome}`] = row.count;
   if (counts?.reviewed)
     ctx.stats.approvalPct = Math.round((100 * counts.published) / counts.reviewed);
   if (counts?.published)
@@ -108,9 +125,11 @@ export const digest: Job = async (ctx) => {
       .orderBy(desc(pipelineRuns.startedAt))
       .limit(12),
   ]);
-  if (!queue.length && !failed.length) return;
+  if (!queue.length && !failed.length && !backlog?.delayed && !backlog?.backlogExhausted) return;
   const message = [
     '好价清单 · 每日异常摘要',
+    backlog &&
+      `线索等待 ${backlog.waiting} · 超过一天 ${backlog.delayed} · 耗尽重试 ${backlog.backlogExhausted}`,
     ...queue.map(
       (p) =>
         `#${p.id} ${(p.note || p.decision?.issues[0] || p.decision?.summary || p.reason).slice(0, 120)}`,

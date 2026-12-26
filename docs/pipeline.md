@@ -17,13 +17,14 @@
 | `revise-pending`         | 按指定 ID 补证教育、创业计划、数码荔枝规格，或重建入门档清单及试用权益                                                       |
 | `refresh-deadlines`      | 同一活动内，按 ID 补证买断延期或核对 xCloud 地区预付价和新截止日                                                             |
 | `refresh-renewals`       | 从已结束专题的更新提案重新提取当前专题的商家优惠，不覆盖旧报价                                                               |
+| `triage-eval`            | 按原核验日只读回放可唯一匹配人工结论的 Agent 线索，统计初筛及复核后的商家入口覆盖（`--sample N`，默认 15，最多 300）         |
 | `audit-eval`             | 对有人工结论的原始提案及其商家快照只读回放，输出拟发布错单率、拟拒绝误杀率和可回放数（`--sample N`，默认 15）                |
 | `translate`              | 为缺英文或中文已变化的字段生成英文（支持 `--limit N`、`--refresh`、`--dry-run`）                                             |
 | `translate-eval`         | 抽样评估翻译质量，不写库（支持 `--sample N`，默认 15）                                                                       |
 | `logos`                  | 下载产品图标到 `MEDIA_DIR`                                                                                                   |
 | `indexnow`               | 将公开优惠和活动的变化通知 Bing 等支持 IndexNow 的搜索引擎（`--dry-run` 可预览待推送网址）                                   |
 | `sync-slow`              | GitHub、官方与社区 RSS、Brave 查询。原 `sync-upstream` 命令只运行主 GitHub 清单                                              |
-| `sync-fast`              | Reddit、HN、X/RSSHub 和站内爆料                                                                                              |
+| `sync-fast`              | Agent、GitHub 投稿、Reddit、HN、X/RSSHub 和站内爆料                                                                          |
 | `import-signals`         | 导入 JSONL（`--file <path>`、`--dry-run`），`sync-fast` 需设置 `SOURCE_AGENT_COLLECTED_ENABLED=true`                         |
 | `review-agent-proposals` | 按 [V1 结构化提案协议](agent-proposals.md) 独立抓取、核验并审校，输出逐条 JSONL 反馈；默认且始终只读，无入库、发布或队列更新 |
 | `prune`                  | 清理超过 30 天的历史正文，保留每个 URL 的最新快照与提案证据                                                                  |
@@ -36,7 +37,9 @@
 
 ## 运行与放量
 
-新旧报价的唯一约束不同，部署时一并升级 Worker、Web 和数据库。每个来源使用独立的 `SOURCE_<ID>_ENABLED` 开关，ID 转大写并将连字符换为下划线。默认外部来源只有原 GitHub 清单。其余 RSS、社区与搜索源逐个启用；Reddit 需要已获准的应用凭据或有效令牌，X 使用已配置上游的 RSSHub，Brave 使用 `SEARCH_API_KEY`。Fetcher 所在环境需能解析、直连公网目标；保留地址或混合 DNS 答案会被拒绝。清单及单源默认配额见 [registry.json](../apps/worker/src/sources/registry.json)。
+先迁移数据库，再升级 Worker、Web。迁移 0004 增加复查观察，0005 增加线索结果和快照最终地址、结构摘要。旧流程的历史记录不回填推断结果。回退前保留新版 `prune` 保护或暂停清理，否则旧版本可能把仍被引用的快照正文清空。首次试采关闭新增、更新、拒绝三个自动开关，再按来源逐步放量。
+
+每个来源使用独立的 `SOURCE_<ID>_ENABLED` 开关，ID 转大写并将连字符换为下划线。默认外部来源只有原 GitHub 清单。其余 RSS、社区与搜索源逐个启用；Reddit 需要已获准的应用凭据或有效令牌，X 使用已配置上游的 RSSHub，Brave 使用 `SEARCH_API_KEY`。Fetcher 所在环境需能解析、直连公网目标；保留地址或混合 DNS 答案会被拒绝。清单及单源默认配额见 [registry.json](../apps/worker/src/sources/registry.json)。
 
 ```sh
 pnpm db:migrate
@@ -44,11 +47,28 @@ SOURCE_JETBRAINS_ENABLED=true pnpm worker sync-slow --dry-run --limit 5
 SOURCE_JETBRAINS_ENABLED=true pnpm worker sync-slow --limit 5
 pnpm worker sync-fast --dry-run --limit 5
 pnpm worker review-pending --dry-run --limit 5
+pnpm worker triage-eval --sample 15
 pnpm worker audit-eval --sample 15
 pnpm worker prune --dry-run
 ```
 
-在同步命令中，`--limit` 覆盖每个来源的单次处理配额。原始线索会先保存，超过配额的留给下次。模型批次出错会留待重试，单条提取连续失败三次后停止尝试。运营人员可在 `raw_signals` 核查来源、内容及尝试次数，修复根因后将相应行的 `attempts` 归零。三个自动执行开关默认关闭，正常同步即可积累影子判定。线上质量以有人工结论的回放样本为准。
+### 线索、证据与处理结果
+
+`--limit` 覆盖每个来源的配额，先入队再消费。可选的 `SOURCE_GITHUB_ISSUES_ENABLED=true` 从本仓库读取开放投稿，按更新时间保留独立游标。标题匹配 Add、Deal 或中文投稿标识且有外部商家链接时进入普通初筛。PR 不入队，投稿不授予域名或精选信任。GitHub API Token 仅用于提高配额。
+
+`/admin/signals` 按线索显示最近一次结果。完整历史在 `signal_results`，关联 `raw_signals.id`、商家快照和提案。新提案写入、线索完成与审批共用事务。历史游标迁移跳过的旧行没有处理回执。后台提案队列按状态、提案类型和缺证原因分页。
+
+| 处理结果           | 后续动作                                                                                                                                  |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`         | 保留初筛或提取原因。定期抽查潜在误杀，尤其是课程、素材、教育权益和无最终价的优惠码。                                                      |
+| `retry` / `failed` | 临时网络错误、429、空页面等下次重试，单条最多三次。初筛批次故障保留原队列，不消耗单条次数。检查来源和模型配额后再决定是否重置。           |
+| `needs_evidence`   | 缺商家入口、403、无法核实或已有提案需要修订。按快照和缺失字段补证。已有报价出现价款、币种或截止日差异时，七天内优先复查仍未结束的原报价。 |
+| `duplicate`        | 已覆盖或已有相同提案，不重复审批。相同提案键下出现不同内容时保留关联和新快照，不覆盖旧稿。                                                |
+| `proposal`         | 核对关联提案、实际审批和前台。拟判不能作为发布凭证。                                                                                      |
+
+Agent 的两页取证见 [采集指南](collection.md#导入与复核)。保留请求地址、最终地址、时间、摘要与各自快照。双页输入分开传给抽取和审校。主页面的缺口、另一页可定位的引文、另一页单独满足字段规则的项目分别记录。缺证时不跨页面拼接自动发布，双页只进人工确认。重新审校读取原快照及关联快照，并检查第二页最终地址和摘要。身份凭证与商品价格分别核验。
+
+公开页默认保留未结束的报价，已开始、已核实者优先。无法确认开始时间时明确标记。区分一次性付款、首月、首年和其他首期。两价与折扣口径冲突时不展示该折扣，新稿审批和调价事务均校验。历史曲线只采纳已核实的新增或调价审批版本，保留内部价格观察，少于两次核实不画曲线。
 
 所有来源按同一范围收录数字产品与服务，初筛、提取和审校共用 `apps/worker/src/prompts.ts` 的 `DEAL_SCOPE`。日志按来源和线索 ID 区分初筛排除（`noise`）和提取跳过（`llm-skip`），括号内为原因码，均不等同于提案被拒绝。主 GitHub 黑五清单 `github-bfcm` 配置为 `curated: true`，默认配额 50，跳过模型初筛。商家页证据齐全的自动发布写入 `verified: true`。新增提案也可使用精选清单逐字引文补充商家页遗漏的报价，遇到 403、429 或 JavaScript 空页也可提案，审核和确定性核验通过后发布为 `verified: false`。商家页明确结束或与清单事实矛盾时须拦下。普通社区来源仍要求商家证据才能自动发布。
 
@@ -58,7 +78,7 @@ pnpm worker prune --dry-run
 
 - 先执行 `pnpm worker close-stale --dry-run`，人工核对输出 ID。仅处理有明确报价截止时间且已过期至少 24 小时的新增和告警、当前报价与提案均明确过期至少 24 小时且与当前记录逐字段一致的更新（核对变更前后值及未修改字段），以及已有同一报价、来源、原因和证据的更新待审告警所覆盖的旧告警。更新即使要改日期，也要分别核验现有和拟议的日期、精确时刻，所有已提供的截止依据都须过期。提前结束观测不能代替截止日。保留有审核备注、拟自动通过、日期不明、仍可能有效或原稿冲突的提案。复查时相同未决告警不再按日重复提交。同一报价和商家页的待核实结束提醒按原因合并，独立的明确结束证据仍走更新提案。
 - 授权后，单次使用 `AUTO_REJECT_ENABLED=true pnpm worker close-stale --ids 12,13`（替换为实际 ID，每批最多 50 条）。仅本次命令打开拒绝开关，不改常驻配置。锁定提案并复核当前报价，再经 `rejectProposal` 留痕关闭，原拟判存于 `shadowDecision.previousDecision`。不删记录、不改变公开报价。
-- `pnpm worker digest --dry-run` 只读查看滚动 24 小时指标。每日任务在运行记录中保留新增提案数、当期通过的新增报价数、已审新增数（排除过期维护）、通过率、通过中自动发布占比、当前待审总数。没有分母不显示比例。不是同批线索转化率。
+- `pnpm worker digest --dry-run` 只读查看滚动 24 小时指标。每日任务在运行记录中保留新增提案数、当期通过的新增报价数、已审新增数（排除过期维护）、通过率、通过中自动发布占比、当前待审总数、等待超过一天和重试耗尽的线索数、各类处理尝试数。摘要中的 `backlogExhausted` 是存量，只有本轮同步新耗尽重试的 `exhausted` 计入该次同步失败。单源局部失败也会标记运行失败，其他来源继续执行。没有分母不显示比例。不是同批线索转化率。
 - 各任务按模型记录输入、缓存、输出、推理 Token 和估算美元费用。按 [OpenAI 标准短上下文价格](https://developers.openai.com/api/docs/pricing/) 估算，推理包含在输出内。不支持的模型或层级、缺少明细的旧调用计入 `unpricedCalls`；此时估算仅覆盖已计价调用，不是账单。仅在全部可计价且有新增发布时给出 24 小时总模型费用除以新增发布量（含复查和翻译开销）。试跑也会消耗模型额度，不写入统计。
 
 ### 报价补证与复查
@@ -69,7 +89,7 @@ Humble Bundle 的销售页若只剩明确的起止日期和结束声明，且销
 
 动态报价取证：数码荔枝商品页由 Worker 通过同一公网校验链路读取对应规格接口，按规格保留可售价格、原价和商品页倒计时截止时间；Humble Bundle 仅解析与当前商品 slug 一致的销售窗口和唯一最低美元档的完整内容，不执行页面脚本，不把兑换期限当活动截止。补充信息和页面正文一同参与快照与变更检测，接口异常或格式不匹配时不猜测价格或时间。新逻辑只影响新抓取，不改写旧提案引用的历史快照。
 
-`review-pending` 优先复用原商家快照正文，缺失时取 URL 最新的非空正文。旧的主 GitHub 清单新增提案会补齐精选标记，并撤销旧的商家域名确认扣分。`--dry-run` 只输出拟判。
+`review-pending` 只重审原始证据。缺失快照或新增报价已过期时跳过。精选来源原本因 403、429 或空页面仅有上游证据的例外保留。旧的主 GitHub 清单新增提案会补齐精选标记，并撤销旧的商家域名确认扣分。`--dry-run` 只输出拟判。
 
 补证与普通重审不同。先用 `pnpm worker refresh-bundles --ids 12,13 --dry-run`（替换为实际提案 ID，一次最多 50 条）检查拟判。只处理来源、最终链接与商品标识一致、唯一核验备注为域名未确认的官方 Humble Bundle 入门档。核对页面购买按钮和结构化档位、全量内容、售价、销售起止、有效状态及原有逐字段证据。消除已证明的域名扣分，不授予精选来源权限。缺项、变化、过期、冲突或审校未通过均不发布。去掉 `--dry-run` 且 `AUTO_APPROVE_CREATE=true` 时才允许事务发布。成功时在 `shadowDecision.supplement` 留存新快照 ID、复核输入、证据、置信度与原拟判，原快照及原稿保持不变，清理跳过两份快照。
 
@@ -95,15 +115,20 @@ xCloud 的 Premium NVMe 6 GB 方案同样先用 `refresh-deadlines --ids 12 --dr
 
 投票与爆料需要配置随机的 `COMMUNITY_HASH_SECRET`，并由可信反向代理覆盖 `X-Real-IP`。同一身份每小时可提交五条新线索。异常摘要的格式由 `NOTIFY_WEBHOOK_KIND` 指定；用户群通过 `GROUP_WEBHOOK_{SLACK,DISCORD,FEISHU,WECOM,DINGTALK}_URL` 独立配置。首次发送选取过去一天的合格发布，后续从上次成功的发布位置恢复。发送成功但进程在记录进度前退出时，接收方可能看到重复通知。
 
-## 模型配置
+## 模型配置与评测
 
-Worker 通过兼容 OpenAI 的 `/chat/completions` 接口调用模型（支持智谱 GLM、DeepSeek 等）：
+Worker 使用兼容 OpenAI 的 Chat Completions。只在 `api.openai.com` 上发送 `max_completion_tokens` 和任务指定的 `reasoning_effort`。任务明确指定的档位优先于 `*_EXTRA_BODY` 的默认档位。非 OpenAI 接口继续使用服务商的参数。运行统计按模型与档位计数，试跑也会计费。
 
-- **提取与复查**：使用 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`（可选 `LLM_EXTRA_BODY`）。
-- **英文翻译**：可选配置 `TRANSLATE_BASE_URL`、`TRANSLATE_API_KEY`、`TRANSLATE_MODEL`（可选 `TRANSLATE_EXTRA_BODY`）。三项同时设置才生效，否则回退到 `LLM_*`。
-- **OpenAI 接口适配**：检测到 `api.openai.com` 时，会自动使用 `max_completion_tokens` 和 `reasoning_effort`，不发送 `temperature`。
+| 任务               | 建议配置                     | 推理档位与回退                                                                                                                                                      |
+| ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 批量初筛           | `TRIAGE_MODEL=gpt-6-luna`    | low，复用 `LLM_BASE_URL` 和 `LLM_API_KEY`。未设置时沿用抽取模型，独立初筛模型不可用时回退一次。                                                                     |
+| 抽取、复查         | `LLM_MODEL=gpt-6.1-terra`    | medium。每条最多追加一次 high。已有报价无有效引文时只补原文。双页因缺证跳过时，若商家页有与提交原文一致、含产品名和百分比的促销行，重新核对该行，结果仍须人工确认。 |
+| 负例复核、独立审校 | `REVIEW_MODEL=gpt-6.3-astra` | medium。Agent 或 GitHub 投稿有明确优惠信号却被初筛排除，或已识别优惠但未选到商家页时，独立复核一次。明确不安全的输入不升级。                                        |
+| 英文翻译           | `TRANSLATE_MODEL=gpt-6-luna` | 初译 low，重写与翻译审校 medium。                                                                                                                                   |
 
-- **独立审校与自动审批**：可通过 `REVIEW_BASE_URL`、`REVIEW_API_KEY`、`REVIEW_MODEL`（可选 `REVIEW_EXTRA_BODY`）配置独立审校模型，缺省时复用翻译模型配置；自动新增、自动更新、自动拒绝分别由 `AUTO_APPROVE_CREATE`、`AUTO_APPROVE_UPDATE`、`AUTO_REJECT_ENABLED` 控制（默认均为 `false`，仅记录影子拟判）。
+`REVIEW_*` 和 `TRANSLATE_*` 各自需要完整的 `BASE_URL`、`API_KEY`、`MODEL` 三项，缺失时审校回退到翻译配置，翻译回退到抽取配置。上线前确认实际审校与抽取模型独立。不要把密钥放进 JSONL 或提交到 Git。
+
+`triage-eval` 按原核验日和线索 ID 倒序取样，只统计可唯一关联的人工结论与历史 Agent 原文。看 `approvedFirst`、`approvedFinal`、`edited` 和 `rejectedRouted`。能选出入口并不保证商家有效，人工拒绝也不一定说明线索无效。没有形成提案的线索须从回执单独抽查。再用 `audit-eval` 检查自动审批风险，分母为零时禁止据此放量。样本、模型表现与局限见 [过滤评测](filter-eval.md)。
 
 ## 翻译机制
 

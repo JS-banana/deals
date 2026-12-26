@@ -80,6 +80,40 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
         </p>
       </div>
 
+      {proposal.auditInputs?.authority && (
+        <section className="space-y-2 rounded-xl border p-4 text-sm break-all">
+          <h2 className="font-medium">产品身份凭证</h2>
+          <p>
+            {proposal.auditInputs.authority.authorityFinalUrl} →{' '}
+            {proposal.auditInputs.authority.linkUrl}
+          </p>
+          <blockquote>{proposal.auditInputs.authority.context}</blockquote>
+          <p className="text-xs text-muted-foreground">
+            {proposal.auditInputs.authority.fetchedAt} · SHA-256{' '}
+            {proposal.auditInputs.authority.htmlSha256}
+          </p>
+        </section>
+      )}
+      {proposal.auditInputs?.related && (
+        <section className="space-y-2 rounded-xl border p-4 text-sm break-all">
+          <h2 className="font-medium">双页核对 · 待确认适用范围</h2>
+          <p>
+            主页面 #{proposal.snapshotId} · {proposal.auditInputs.merchantUrl}
+          </p>
+          <p>
+            {proposal.auditInputs.related.role === 'campaign' ? '活动页' : '另一候选页'} #
+            {proposal.auditInputs.related.snapshotId} · {proposal.auditInputs.related.url}
+          </p>
+          <p>
+            主页面缺证，另一页找到引文的字段：
+            {proposal.auditInputs.related.located.join('、') || '无'}
+          </p>
+          <p>另一页单独满足字段规则：{proposal.auditInputs.related.supported.join('、') || '无'}</p>
+          <p className="text-muted-foreground">
+            确认商品、档位、地区和活动一致后再审批。引文命中不代表条款适用。
+          </p>
+        </section>
+      )}
       {kind === 'flag' && (
         <section className="space-y-2 rounded-xl border p-4">
           <h2 className="font-medium">受影响的当前优惠</h2>

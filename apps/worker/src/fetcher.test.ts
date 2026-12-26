@@ -48,6 +48,22 @@ describe('extractPage', () => {
     ).toBe('code BF2026 until Jan 5');
   });
 
+  it('does not let hidden values enter the text or join visible numbers', () => {
+    const html =
+      '<p>Now $6<span style="display:none">sale</span>8</p><p aria-hidden="true">Now $42</p><p style="visibility:hidden">Pro 50% off</p>';
+    const { text } = extractPage(html, 'https://example.com');
+    expect(text).not.toMatch(/68|42|50%/);
+    expect(text).toContain('Now $6');
+  });
+
+  it('separates a coupon rendered next to inline text without splitting longer tokens', () => {
+    const html = '<a>monthly or annual</a><span>BLACKFRIDAY2026</span><a>Get the deal</a>';
+    expect(extractPage(html, 'https://example.com').text).toBe(
+      'monthly or annual BLACKFRIDAY2026 Get the deal',
+    );
+    expect(extractPage('<p>BF202630</p>', 'https://example.com').text).toBe('BF202630');
+  });
+
   it('binds the structured lifetime price to one matching Granular product', () => {
     const url = 'https://granular.build/deal/';
     const offer = {
@@ -94,7 +110,14 @@ describe('extractPage', () => {
       expect(page.lizhiLimit).toBeUndefined();
       expect(page.text).toContain('限购 3 件');
     }
-    expect(extractPage(body, 'https://example.com/products/tool').text).toContain('已售罄');
+    const external = extractPage(body, 'https://example.com/products/tool');
+    expect(external.text).not.toContain('库存提示模板');
+    expect(external.text).not.toContain('已售罄');
+    expect(external.lizhiLimit).toBeUndefined();
+    expect(
+      extractPage(body.replace('style="display: none;"', ''), 'https://example.com/products/tool')
+        .text,
+    ).toContain('已售罄');
   });
 
   it('binds prepaid amounts to the selected region, RAM, and term and rejects ambiguous rows', () => {
@@ -513,6 +536,17 @@ describe('fetcher transport', () => {
         onlyOrigin: new URL(start).origin,
       }).raw(start, options),
     ).rejects.toThrow('unexpected-origin');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('checks every redirect against the per-request campaign origin', async () => {
+    open.mockReturnValueOnce(
+      new Response(null, { status: 302, headers: { location: 'https://other.example/campaign' } }),
+    );
+    const result = await createFetcher(new AbortController().signal, 1, 0).page(start, {
+      onlyOrigin: new URL(start).origin,
+    });
+    expect(result.error).toContain('unexpected-origin');
     expect(fetch).toHaveBeenCalledOnce();
   });
 

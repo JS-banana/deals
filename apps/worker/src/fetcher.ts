@@ -2,6 +2,7 @@ import { lookup } from 'node:dns';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { load } from 'cheerio';
 import { Client, fetch, type Response } from 'undici';
+import { readBlocks, removeHiddenContent } from './evidence-blocks.ts';
 import {
   type BundleTier,
   granularLifetime,
@@ -32,6 +33,8 @@ export interface Icon {
 }
 
 export interface Page {
+  structure?: ReturnType<typeof readBlocks>;
+  unsupportedStructure?: boolean;
   lizhi?: { prices: string; limit: number; deadline: string } | undefined;
   tier?: BundleTier | undefined;
   prepaid?: string | undefined;
@@ -106,7 +109,7 @@ export function extractPage(
   const { id, deadline, limit } = lizhiProduct($, url);
   const prepaid = xcloudTerm($, url);
   const lifetime = granularLifetime($, url);
-  $('script,style,noscript,svg,template,iframe,canvas,[hidden]').remove();
+  removeHiddenContent($);
   const body = $('body');
   // A price may repeat in a headline and checkout panel. Require the same pair
   // everywhere, at least one explicit "once", and no other visible struck amount.
@@ -161,8 +164,12 @@ export function extractPage(
     }
   });
   // Inline coupon chips can touch the label and expiry without whitespace.
-  body.find('code').each((_, el) => {
-    if (/^[A-Za-z0-9_-]{3,64}$/.test($(el).text())) $(el).before(' ').after(' ');
+  body.find('code,button,span,strong,b,a').each((_, el) => {
+    const node = $(el);
+    const value = node.text().trim();
+    if (!/^[A-Za-z0-9_-]{3,64}$/.test(value)) return;
+    if (el.name === 'code' || (/[a-z]/i.test(value) && /[0-9]/.test(value)))
+      node.before(' ').after(' ');
   });
   body.find('br').replaceWith('\n');
   body.find(BLOCKS).each((_, el) => {
@@ -293,11 +300,12 @@ export interface FetchOptions {
   accept: string;
   maxBytes: number;
   headers?: Record<string, string>;
+  onlyOrigin?: string;
 }
 
 export interface Fetcher {
   raw(url: string, opts: FetchOptions): Promise<RawResponse>;
-  page(url: string): Promise<Page>;
+  page(url: string, capture?: { onlyOrigin?: string }): Promise<Page>;
 }
 
 async function readBody(response: Response, maxBytes: number) {
@@ -333,12 +341,15 @@ export function createFetcher(
   hostDelayMs = 1000,
   options: { httpsOnly?: boolean; onlyOrigin?: string } = {},
 ): Fetcher {
-  const checkedUrl = (url: string) => {
+  const checkedUrl = (url: string, origin?: string) => {
     const target = assertPublicUrl(url);
-    if (options.onlyOrigin && target.origin !== options.onlyOrigin)
+    if (
+      (origin && target.origin !== origin) ||
+      (options.onlyOrigin && target.origin !== options.onlyOrigin)
+    )
       throw new Error('unexpected-origin');
     if (
-      options.httpsOnly &&
+      (options.httpsOnly || origin) &&
       (target.protocol !== 'https:' || target.username || target.password || target.port)
     )
       throw new Error('expected-https-default-port');
@@ -357,7 +368,7 @@ export function createFetcher(
   }
 
   async function raw(url: string, opts: FetchOptions): Promise<RawResponse> {
-    let target = checkedUrl(url);
+    let target = checkedUrl(url, opts.onlyOrigin);
     let trustedHeaders = opts.headers;
     return limit(async () => {
       const timeout = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
@@ -383,7 +394,7 @@ export function createFetcher(
           if (location !== null && REDIRECT_STATUSES.has(response.status)) {
             await response.body?.cancel();
             if (hops === MAX_REDIRECTS) throw new Error('too-many-redirects');
-            const next = checkedUrl(new URL(location, target).href);
+            const next = checkedUrl(new URL(location, target).href, opts.onlyOrigin);
             if (next.origin !== target.origin) trustedHeaders = undefined;
             target = next;
             continue;
@@ -401,7 +412,7 @@ export function createFetcher(
     });
   }
 
-  async function page(url: string): Promise<Page> {
+  async function page(url: string, capture?: { onlyOrigin?: string }): Promise<Page> {
     const failed = (status: number | null, error: string, finalUrl = url): Page => ({
       url: finalUrl,
       status,
@@ -413,7 +424,11 @@ export function createFetcher(
     });
     let res: RawResponse;
     try {
-      res = await raw(url, { accept: 'text/html,application/xhtml+xml', maxBytes: MAX_HTML_BYTES });
+      res = await raw(url, {
+        accept: 'text/html,application/xhtml+xml',
+        maxBytes: MAX_HTML_BYTES,
+        ...capture,
+      });
     } catch (error) {
       if (signal.aborted) throw error;
       const name = error instanceof Error ? error.name : '';
@@ -423,7 +438,10 @@ export function createFetcher(
       return failed(null, `network: ${detail}`.slice(0, 200));
     }
     if (res.status >= 400) return failed(res.status, `http-${res.status}`, res.url);
-    if (options.httpsOnly && res.truncated) return failed(res.status, 'truncated-html', res.url);
+    if (capture && res.status !== 200) return failed(res.status, 'unexpected-status', res.url);
+    if (capture && !/^(text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(res.contentType))
+      return failed(res.status, 'not-html', res.url);
+    if (res.truncated) return failed(res.status, 'truncated-html', res.url);
     if (!/html|xml/i.test(res.contentType)) {
       return failed(res.status, `not-html: ${res.contentType.slice(0, 60)}`, res.url);
     }
@@ -435,10 +453,22 @@ export function createFetcher(
       html = new TextDecoder('utf-8').decode(res.body);
     }
     const parsed = extractPage(html, res.url);
+    let structure: Page['structure'];
+    if (capture) {
+      try {
+        structure = readBlocks(html);
+      } catch (error) {
+        if (!(error instanceof Error && error.message === 'unsupported_structure')) throw error;
+      }
+    }
     const empty = parsed.bodyChars < MIN_TEXT_CHARS;
     let lizhi: Page['lizhi'];
     if (!empty && parsed.lizhiId) {
-      const prices = await lizhiPrices(raw, parsed.lizhiId, signal);
+      const prices = await lizhiPrices(
+        (request, opts) => raw(request, { ...opts, onlyOrigin: capture?.onlyOrigin }),
+        parsed.lizhiId,
+        signal,
+      );
       if (prices && parsed.lizhiLimit && parsed.lizhiDeadline)
         lizhi = { prices, limit: parsed.lizhiLimit, deadline: parsed.lizhiDeadline };
       if (prices) parsed.text = `${prices}\n${parsed.text}`.slice(0, MAX_TEXT_CHARS);
@@ -447,6 +477,7 @@ export function createFetcher(
       url: res.url,
       status: res.status,
       lizhi,
+      ...(capture ? (structure ? { structure } : { unsupportedStructure: true }) : {}),
       prepaid: parsed.prepaid,
       tier: parsed.tier,
       oneTimePrice: parsed.oneTimePrice,

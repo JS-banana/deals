@@ -13,6 +13,9 @@ import {
   pipelineRuns,
   products,
   proposals,
+  rawSignals,
+  signalResults,
+  sql,
   updateObservations,
 } from '@deals/db';
 
@@ -38,44 +41,104 @@ export async function proposalCounts() {
 
 const newestFirst = [desc(proposals.createdAt), desc(proposals.id)] as const;
 
-/** Queue rows; product/event names come from the payload, else from the affected deal. */
-export async function listProposals(status: ProposalStatus) {
-  const db = getDb();
-  const [rows, dealRows, productRows, eventRows] = await Promise.all([
-    db
-      .select()
-      .from(proposals)
-      .where(eq(proposals.status, status))
-      .orderBy(...newestFirst)
-      .limit(200),
-    db.select().from(deals),
-    db.select().from(products),
-    db.select().from(events),
-  ]);
-  const dealById = new Map(dealRows.map((d) => [d.id, d]));
-  const productById = new Map(productRows.map((p) => [p.id, p]));
-  const eventById = new Map(eventRows.map((e) => [e.id, e]));
-  const eventBySlug = new Map(eventRows.map((e) => [e.slug, e]));
-  return rows.map((p) => {
-    const deal = p.dealId ? dealById.get(p.dealId) : undefined;
-    const event =
-      (p.payload && eventBySlug.get(p.payload.event)) || eventById.get(deal?.eventId ?? 0);
-    return {
-      id: p.id,
-      kind: p.kind,
-      reason: p.reason,
-      shadowDecision: p.shadowDecision,
-      reviewedBy: p.reviewedBy,
-      reviewNote: p.reviewNote,
-      dealId: p.dealId,
-      confidence: p.confidence,
-      createdAt: p.createdAt,
-      changeCount: p.changes.length,
-      evidenceCount: p.evidence.length,
-      productName: p.payload?.product.name ?? productById.get(deal?.productId ?? 0)?.name ?? null,
-      eventName: event?.name.zh ?? p.payload?.event ?? null,
-    };
-  });
+export const PAGE_SIZE = 50;
+export const queueFilters = {
+  all: '全部',
+  create: '新增',
+  update: '更新',
+  flag: '提醒',
+  domain: '商家身份',
+  evidence: '字段缺证',
+  related: '双页复核',
+  unavailable: '审校失败',
+};
+export function pageNumber(value: unknown) {
+  return typeof value === 'string' && /^[1-9]\d{0,5}$/.test(value) ? Number(value) : 1;
+}
+
+export async function listProposals(
+  status: ProposalStatus,
+  filter: keyof typeof queueFilters,
+  page: number,
+) {
+  const filters = {
+    all: undefined,
+    create: eq(proposals.kind, 'create'),
+    update: eq(proposals.kind, 'update'),
+    flag: eq(proposals.kind, 'flag'),
+    domain: sql`${proposals.auditInputs}->'notes' ? '商家域名尚未经独立确认'`,
+    evidence: sql`${proposals.shadowDecision}->>'issues' like '%缺少对应商家原文：%'`,
+    related: sql`${proposals.auditInputs} ? 'related'`,
+    unavailable: sql`${proposals.shadowDecision}->'score' = 'null'::jsonb`,
+  };
+  return getDb()
+    .select({
+      id: proposals.id,
+      kind: proposals.kind,
+      reason: proposals.reason,
+      shadowDecision: proposals.shadowDecision,
+      reviewedBy: proposals.reviewedBy,
+      reviewNote: proposals.reviewNote,
+      dealId: proposals.dealId,
+      confidence: proposals.confidence,
+      createdAt: proposals.createdAt,
+      changeCount: sql<number>`jsonb_array_length(${proposals.changes})`,
+      evidenceCount: sql<number>`jsonb_array_length(${proposals.evidence})`,
+      productName: sql<
+        string | null
+      >`coalesce(${proposals.payload}->'product'->>'name',${products.name})`,
+      eventName: sql<string | null>`coalesce(${events.name}->>'zh',${proposals.payload}->>'event')`,
+    })
+    .from(proposals)
+    .leftJoin(deals, eq(proposals.dealId, deals.id))
+    .leftJoin(products, eq(deals.productId, products.id))
+    .leftJoin(
+      events,
+      sql`case when ${proposals.payload}->>'event' is null then ${events.id}=${deals.eventId}
+      else ${events.slug}=${proposals.payload}->>'event' end`,
+    )
+    .where(and(eq(proposals.status, status), filters[filter]))
+    .orderBy(...newestFirst)
+    .offset((page - 1) * PAGE_SIZE)
+    .limit(PAGE_SIZE + 1);
+}
+
+export const signalFilters = {
+  all: '全部',
+  needs_evidence: '需补证',
+  retry: '等待重试',
+  failed: '重试耗尽',
+  excluded: '排除',
+  duplicate: '重复',
+  proposal: '已提案',
+};
+export async function listSignalResults(filter: keyof typeof signalFilters, page: number) {
+  return getDb()
+    .select({
+      id: signalResults.id,
+      signalId: signalResults.signalId,
+      createdAt: signalResults.createdAt,
+      stage: signalResults.stage,
+      outcome: signalResults.outcome,
+      reason: signalResults.reason,
+      details: signalResults.details,
+      snapshotId: signalResults.snapshotId,
+      relatedSnapshotId: signalResults.relatedSnapshotId,
+      proposalId: signalResults.proposalId,
+      source: rawSignals.sourceId,
+      title: sql<string>`${rawSignals.signal}->>'title'`,
+    })
+    .from(signalResults)
+    .innerJoin(rawSignals, eq(rawSignals.id, signalResults.signalId))
+    .where(
+      and(
+        filter === 'all' ? undefined : eq(signalResults.outcome, filter),
+        sql`not exists(select 1 from signal_results newer where newer.signal_id=${signalResults.signalId} and newer.id>${signalResults.id})`,
+      ),
+    )
+    .orderBy(desc(signalResults.id))
+    .offset((page - 1) * PAGE_SIZE)
+    .limit(PAGE_SIZE + 1);
 }
 
 export async function nextPendingId(exceptId: number) {

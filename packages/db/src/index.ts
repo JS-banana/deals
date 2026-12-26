@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
+  billingIssue,
   type Deal,
   type DealEvent,
   type DealView,
   dealSchema,
+  discountIssue,
   type Product,
   type PublishStatus,
   productSchema,
@@ -12,7 +14,7 @@ import { and, asc, desc, eq, inArray, lt, type SQL, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema.ts';
-import { deals, events, priceObservations, products, proposals } from './schema.ts';
+import { deals, events, products, proposals } from './schema.ts';
 
 // Query operators re-exported so apps share this package's drizzle-orm instance.
 export { and, asc, count, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
@@ -144,11 +146,39 @@ export async function listEvents(db: Db) {
 
 export async function getPriceHistory(db: Db, dealIds: number[]) {
   if (!dealIds.length) return [];
-  return db
-    .select()
-    .from(priceObservations)
-    .where(inArray(priceObservations.dealId, dealIds))
-    .orderBy(asc(priceObservations.observedAt));
+  // The review transaction owns the commercial price. Never expose a draft, the
+  // pre-edit payload or the previous price echoed by a failed/unchanged crawl.
+  const approved = await db
+    .select({
+      id: proposals.id,
+      dealId: proposals.dealId,
+      observedAt: proposals.reviewedAt,
+      deal: sql<Deal | null>`${proposals.approvedPayload}->'deal'`,
+    })
+    .from(proposals)
+    .innerJoin(deals, eq(deals.id, proposals.dealId))
+    .where(
+      and(
+        inArray(proposals.dealId, dealIds),
+        eq(proposals.status, 'approved'),
+        eq(deals.status, 'published'),
+        sql`(${proposals.kind}='create' or (${proposals.kind}='update' and ${proposals.changes} @> '[{"field":"priceAmount"}]'::jsonb))`,
+      ),
+    )
+    .orderBy(asc(proposals.reviewedAt), asc(proposals.id));
+  return approved.flatMap(({ deal, ...row }) =>
+    deal?.verified && deal.priceAmount != null && deal.currency && row.observedAt && row.dealId
+      ? [
+          {
+            id: row.id,
+            dealId: row.dealId,
+            observedAt: row.observedAt,
+            priceAmount: deal.priceAmount,
+            currency: deal.currency,
+          },
+        ]
+      : [],
+  );
 }
 
 export type NewProposal = Omit<
@@ -244,6 +274,21 @@ function reviewedPatch(
     const invalid = merged.error.issues.map((issue) => issue.path.join('.')).join('、');
     return { conflict: `当前优惠与变更不兼容：${invalid}` } as const;
   }
+  if (
+    [
+      'plan',
+      'billing',
+      'oneTime',
+      'priceAmount',
+      'originalAmount',
+      'currency',
+      'discountPercent',
+      'discountAmount',
+    ].some((field) => fields.has(field as keyof Deal))
+  ) {
+    const conflict = discountIssue(merged.data) ?? billingIssue(merged.data);
+    if (conflict) return { conflict } as const;
+  }
   const columns = dealColumns(merged.data);
   return {
     columns: Object.fromEntries([...fields].map((field) => [field, columns[field]])),
@@ -330,6 +375,8 @@ async function publishCreate(
   aiVerified = true,
 ): Promise<Publication> {
   const { product, event, deal } = edited;
+  const conflict = discountIssue(deal) ?? billingIssue(deal);
+  if (conflict) return { conflict };
   const [eventRow] = await tx
     .select({ id: events.id })
     .from(events)

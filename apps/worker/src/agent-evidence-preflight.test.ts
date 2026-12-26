@@ -209,6 +209,7 @@ it('enforces configured origin before network access (including the shared redir
     fetcher.raw('https://example.com/content', { accept: 'text/html', maxBytes: 10 }),
   ).rejects.toThrow('unexpected-origin');
 });
+// Three serial CLI invocations have individual process timeouts. Allow their combined budget.
 it('runs the actual CLI without a DB/model and refuses mutation switches and oversize input before fetching', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'deal-inspect-cli-'));
   try {
@@ -233,7 +234,7 @@ it('runs the actual CLI without a DB/model and refuses mutation switches and ove
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 31_000);
 
 it('does not treat repeated literals as independent corroboration and preserves referral-dependent locators', async () => {
   const target = 'https://vendor.example/plan?ref=eligible';

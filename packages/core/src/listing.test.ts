@@ -93,11 +93,29 @@ describe('filters', () => {
     ]);
   });
 
+  it('keeps uncertain offers searchable but recommends current verified offers first', () => {
+    const list = [
+      deal(1, { startsOn: null }),
+      deal(2, { verified: false }),
+      deal(3, { rank: 1000 }),
+      deal(4, { rank: 1000, checkedOn: '2026-11-20' }),
+    ];
+    expect(filterDeals(list, DEFAULT_FILTERS, now).map((d) => d.id)).toEqual([4, 3, 2, 1]);
+    expect(filterDeals(list, { ...DEFAULT_FILTERS, q: 'Product 1' }, now).map((d) => d.id)).toEqual(
+      [1],
+    );
+    expect(
+      effectiveDiscountPercent(
+        deal(1, { priceAmount: 1, originalAmount: 10, discountPercent: 95 }),
+      ),
+    ).toBeNull();
+  });
+
   it('sorts by discount with derived percentages', () => {
     const list = [
-      deal(1, { discountPercent: 20 }),
+      deal(1, { priceAmount: 80, discountPercent: 20 }),
       deal(2, { discountPercent: null, priceAmount: 25, originalAmount: 100 }),
-      deal(3, { discountPercent: 40 }),
+      deal(3, { priceAmount: 60, discountPercent: 40 }),
     ];
     expect(effectiveDiscountPercent(list[1] as DealView)).toBe(75);
     expect(

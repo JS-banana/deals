@@ -9,6 +9,13 @@
     "quota": 50
   },
   {
+    "id": "github-issues",
+    "type": "github_issue",
+    "target": "JS-banana/deals",
+    "enabled": false,
+    "quota": 10
+  },
+  {
     "id": "jetbrains",
     "type": "rss",
     "target": "https://blog.jetbrains.com/feed/",

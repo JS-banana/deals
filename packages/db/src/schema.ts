@@ -122,6 +122,8 @@ export const pageSnapshots = pgTable(
     id: serial('id').primaryKey(),
     url: text('url').notNull(),
     fetchedAt: timestamp('fetched_at', { withTimezone: true }).defaultNow().notNull(),
+    finalUrl: text('final_url'),
+    structureHash: text('structure_hash'),
     httpStatus: integer('http_status'),
     contentHash: text('content_hash'),
     title: text('title'),
@@ -157,6 +159,27 @@ export interface AuditInputs {
   dropPenaltyWaived?: boolean;
   notes: string[];
   sourceTrust?: 'curated';
+  /** Exact merchant label found on the page, never a client assertion. */
+  merchantPlan?: string;
+  authority?: {
+    authorityUrl: string;
+    authorityFinalUrl: string;
+    linkUrl: string;
+    htmlSha256: string;
+    fetchedAt: string;
+    context: string;
+  };
+  /** A separate capture can explain missing claims; it cannot grant automatic approval. */
+  related?: {
+    role: 'campaign' | 'alternate';
+    url: string;
+    snapshotId: number | null;
+    hash: string;
+    located: string[];
+    supported: string[];
+  };
+  /** Snapshot-bound scope checks from the server, never imported. */
+  scope?: { field: string; location: string; element?: string }[];
 }
 
 export interface ShadowDecision {
@@ -265,12 +288,14 @@ export const pipelineRuns = pgTable('pipeline_runs', {
 
 export interface RawSignal {
   signalKey: string;
-  sourceType: 'github' | 'rss' | 'reddit' | 'hn' | 'x' | 'search' | 'user_tip';
+  sourceType: 'github' | 'github_issue' | 'rss' | 'reddit' | 'hn' | 'x' | 'search' | 'user_tip';
   sourceName: string;
   sourceUrl: string;
   title: string;
   rawText: string;
   candidateUrls: string[];
+  campaignUrl?: string;
+  identity?: Array<{ authorityUrl: string; linkUrl: string }>;
   publishedAt: string | null;
   engagement?: number;
 }
@@ -294,6 +319,53 @@ export const rawSignals = pgTable(
     index('raw_signal_submitter').on(t.submitterHash, t.createdAt),
   ],
 );
+
+// One entry per completed attempt, including pre-proposal decisions and recoverable failures.
+export const signalResults = pgTable(
+  'signal_results',
+  {
+    id: serial('id').primaryKey(),
+    signalId: integer('signal_id')
+      .notNull()
+      .references(() => rawSignals.id, { onDelete: 'cascade' }),
+    stage: text('stage')
+      .$type<'triage' | 'fetch' | 'extract' | 'verify' | 'match' | 'review'>()
+      .notNull(),
+    outcome: text('outcome')
+      .$type<'excluded' | 'retry' | 'needs_evidence' | 'duplicate' | 'proposal' | 'failed'>()
+      .notNull(),
+    reason: text('reason').notNull(),
+    snapshotId: integer('snapshot_id').references(() => pageSnapshots.id, { onDelete: 'set null' }),
+    relatedSnapshotId: integer('related_snapshot_id').references(() => pageSnapshots.id, {
+      onDelete: 'set null',
+    }),
+    proposalId: integer('proposal_id').references(() => proposals.id, { onDelete: 'set null' }),
+    details: jsonb('details')
+      .$type<{
+        selectedIndex?: number;
+        triageReason?: string;
+        gaps?: string[];
+        rejectedFields?: string[];
+        route?: string;
+        productCandidates?: string[];
+        dealId?: number;
+        decision?: string;
+        recovered?: boolean;
+      }>()
+      .notNull()
+      .default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('signal_results_signal').on(t.signalId, t.id.desc()),
+    index('signal_results_snapshot').on(t.snapshotId),
+    index('signal_results_related').on(t.relatedSnapshotId),
+  ],
+);
+export type SignalTrace = Pick<
+  typeof signalResults.$inferSelect,
+  'stage' | 'snapshotId' | 'relatedSnapshotId' | 'proposalId' | 'details'
+> & { signalId: number | null };
 
 export const dealVotes = pgTable(
   'deal_votes',

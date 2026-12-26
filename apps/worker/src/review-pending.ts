@@ -1,16 +1,21 @@
+import { dealState } from '@deals/core';
 import {
   and,
   approveProposal,
   asc,
-  desc,
   eq,
   inArray,
   pageSnapshots,
   proposals,
   rejectProposal,
-  sql,
 } from '@deals/db';
-import { type AuditCandidate, auditProposal, decideProposal, shouldExecute } from './audit.ts';
+import {
+  type AuditCandidate,
+  auditProposal,
+  decideProposal,
+  relatedText,
+  shouldExecute,
+} from './audit.ts';
 import type { Job } from './runtime.ts';
 import { UPSTREAM_REPO } from './upstream.ts';
 import { bump } from './util.ts';
@@ -34,19 +39,38 @@ export const reviewPending: Job = async (ctx) => {
     const { id, kind, payload, evidence, sourceRef } = proposal;
     if (!payload || kind === 'flag') continue;
     const { merchantUrl } = payload.deal;
-    const snapshots = () => db.select({ text: pageSnapshots.text }).from(pageSnapshots);
+    const snapshots = () =>
+      db
+        .select({
+          text: pageSnapshots.text,
+          error: pageSnapshots.error,
+          httpStatus: pageSnapshots.httpStatus,
+        })
+        .from(pageSnapshots);
     const [snapshot] = proposal.snapshotId
       ? await snapshots().where(eq(pageSnapshots.id, proposal.snapshotId))
       : [];
-    const pageText =
-      snapshot?.text ??
-      (
-        await snapshots()
-          .where(and(eq(pageSnapshots.url, merchantUrl), sql`${pageSnapshots.text} is not null`))
-          .orderBy(desc(pageSnapshots.fetchedAt), desc(pageSnapshots.id))
-          .limit(1)
-      )[0]?.text ??
-      '';
+    // Never substitute a later page for the evidence of a pending draft.
+    const legacyList =
+      proposal.createdAt < SOURCE_TRUST_SINCE &&
+      sourceRef?.startsWith(`https://github.com/${UPSTREAM_REPO}/`);
+    const upstreamOnly =
+      kind === 'create' &&
+      (proposal.auditInputs?.sourceTrust === 'curated' || legacyList) &&
+      (snapshot?.error === 'empty-text' ||
+        snapshot?.httpStatus === 403 ||
+        snapshot?.httpStatus === 429);
+    if (!snapshot || (!snapshot.text && !upstreamOnly)) {
+      ctx.log(`#${id}: missing original snapshot, refresh required`);
+      bump(stats, 'missingSnapshot');
+      continue;
+    }
+    if (kind === 'create' && dealState(payload.deal, new Date()) === 'ended') {
+      ctx.log(`#${id}: expired create, refresh required`);
+      bump(stats, 'expired');
+      continue;
+    }
+    const pageText = snapshot.text ?? '';
 
     let auditInputs = proposal.auditInputs ?? {
       merchantUrl,
@@ -98,7 +122,12 @@ export const reviewPending: Job = async (ctx) => {
       }
     }
     const candidate: AuditCandidate = { ...proposal, payload, auditInputs, confidence };
-    const audit = await auditProposal(ctx, candidate, pageText);
+    const related = await relatedText(ctx, auditInputs.related);
+    if (auditInputs.related && !related) {
+      bump(stats, 'missingSnapshot');
+      continue;
+    }
+    const audit = await auditProposal(ctx, candidate, pageText, related);
     const decision = decideProposal(candidate, pageText, audit, ctx.config.auto);
     ctx.log(
       `#${id} ${payload.product.name}: ${decision.action} (${decision.score ?? '—'}) ${[decision.summary, ...decision.issues].join('；')}`,

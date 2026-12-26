@@ -2,7 +2,7 @@ import { calendarDay, DEFAULT_MERCHANT_TIME_ZONE, type Deal, dealState } from '@
 import type { Evidence, ProposalPayload } from '@deals/db';
 import { offerKeyFor } from './extract.ts';
 import { cleanMerchantUrl, hostOf, isSharedHost, normalizeName } from './upstream.ts';
-import { fold, numberAppears, verifyEvidence } from './verify.ts';
+import { fold, hasLabel, numberAppears, verifyEvidence } from './verify.ts';
 
 export interface OfferRecord {
   id: number | string;
@@ -27,15 +27,6 @@ const comparableUrl = (url: string) => {
 
 const text = (s: string) => fold(s).toLowerCase();
 const firstPlan = (d: Deal) => d.plan.zh.split(/[·｜|]/)[0]?.trim() ?? '';
-
-/** The label is a verbatim distinct term, not a match inside a longer identifier. */
-export function hasLabel(label: string, textValue: string): boolean {
-  const l = text(label);
-  const escaped = l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return (
-    !!l && new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'u').test(text(textValue))
-  );
-}
 
 function tier(label: string, product: string): string {
   // Some legacy labels include the product prefix, e.g. "AdGuard DNS (Personal)".

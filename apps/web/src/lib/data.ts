@@ -29,13 +29,13 @@ export const getProductDeals = publicQuery('product-deals', 'deals', (slug: stri
   listDeals(getDb(), { productSlug: slug }),
 );
 
-const getObservations = publicQuery('price-history', 'deals', async (ids: number[]) => {
+const getObservations = publicQuery('approved-price-history', 'deals', async (ids: number[]) => {
   const rows = await getPriceHistory(getDb(), ids);
   // Next's Data Cache uses JSON, including on disk. Store the same shape on hits and misses.
   return rows.map((row) => ({ ...row, observedAt: row.observedAt.toISOString() }));
 });
 
-/** Price observations of every published deal of a product, oldest first. */
+/** Approved price changes of every published deal of a product, oldest first. */
 export const getProductPriceHistory = cache(async (slug: string) => {
   const deals = await getProductDeals(slug);
   const rows = await getObservations(deals.map((d) => d.id));

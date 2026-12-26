@@ -32,6 +32,8 @@ export function fmtMoney(amount: number | null, currency: string | null) {
 
 export const BILLING_LABEL: Record<string, string> = {
   one_time: '一次性付费',
+  first_month: '首月',
+  first_term: '首期',
   first_year: '首年',
   year: '每年',
   month: '每月',

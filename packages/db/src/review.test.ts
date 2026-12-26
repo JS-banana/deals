@@ -9,10 +9,12 @@ import {
   eq,
   events,
   fileProposal,
+  getPriceHistory,
   inArray,
   type NewProposal,
   type ProposalPayload,
   pageSnapshots,
+  priceObservations,
   products,
   proposals,
   rejectProposal,
@@ -127,6 +129,38 @@ describe.skipIf(!databaseUrl)('proposal review transactions', () => {
     } finally {
       await db.$client.end();
     }
+  });
+
+  it('only shows verified, approved prices and preserves the approved edit', async () => {
+    const current = candidate();
+    current.deal.verified = true;
+    const { dealId } = await createDeal(current);
+    const draft = await priceUpdate(dealId, current, 10);
+    await db.insert(priceObservations).values({ dealId, priceAmount: 10, currency: 'USD' });
+    expect((await getPriceHistory(db, [dealId])).map((p) => p.priceAmount)).toEqual([40]);
+    const corrected = { ...draft.payload, deal: { ...draft.payload.deal, priceAmount: 30 } };
+    await approveProposal(db, draft.id, corrected);
+    expect((await getPriceHistory(db, [dealId])).map((p) => p.priceAmount)).toEqual([40, 30]);
+    await db.update(deals).set({ status: 'hidden' }).where(eq(deals.id, dealId));
+    expect(await getPriceHistory(db, [dealId])).toEqual([]);
+  });
+
+  it('enforces the approval price basis for humans and models and checks the merged update', async () => {
+    const bad = candidate();
+    bad.deal.discountPercent = 95;
+    const id = await file(bad, { shadowDecision: decision('auto_approve') });
+    for (const actor of ['human', 'ai'] as const) {
+      expect((await approveProposal(db, id, undefined, undefined, actor)).conflict).toContain(
+        '比较基准',
+      );
+      expect((await proposal(id)).status).toBe('pending');
+    }
+    const valid = candidate();
+    valid.deal.discountPercent = 60;
+    const { dealId } = await createDeal(valid);
+    const update = await priceUpdate(dealId, valid, 10);
+    expect((await approveProposal(db, update.id)).conflict).toContain('比较基准');
+    expect((await proposal(update.id)).status).toBe('pending');
   });
 
   it('declines a competing advisory lock while its holder is running', async () => {

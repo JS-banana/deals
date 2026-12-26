@@ -1,8 +1,15 @@
-import { calendarDay, dealSchema, dealState, productSchema } from '@deals/core';
+import {
+  billingIssue,
+  calendarDay,
+  dealSchema,
+  dealState,
+  discountIssue,
+  productSchema,
+} from '@deals/core';
 import { type Db, listDeals, listEvents, products, proposals } from '@deals/db';
-import { endNotice, supportsScopedClaim } from './agent-evidence.ts';
+import { endNotice, supportsCardClaim, supportsScopedClaim } from './agent-evidence.ts';
 import { exactProduct, type IdentityProduct, verifyIdentity } from './agent-identity.ts';
-import { hasLabel, isSameOfferFacts, matchOffers, type OfferRecord } from './agent-offer-match.ts';
+import { isSameOfferFacts, matchOffers, type OfferRecord } from './agent-offer-match.ts';
 import {
   type AgentProposalInput,
   MAX_AGENT_FILE_BYTES,
@@ -13,6 +20,7 @@ import {
 } from './agent-proposal-input.ts';
 import { type AuditCandidate, auditProposal, decideProposal } from './audit.ts';
 import { readBoundedInput } from './bounded-input.ts';
+import { locateBlocks } from './evidence-blocks.ts';
 import { offerKeyFor } from './extract.ts';
 import { createFetcher, type Fetcher } from './fetcher.ts';
 import { createLlm, type Llm } from './llm.ts';
@@ -23,6 +31,7 @@ import { bump, type Stats, sha256 } from './util.ts';
 import {
   checkDates,
   fold,
+  hasLabel,
   missingMerchantEvidence,
   pickEvent,
   stripUnverified,
@@ -133,12 +142,6 @@ const scopedFields = [
   'noCode',
   'terms',
 ] as const;
-const sharedCheckout = (host: string | null) =>
-  isSharedHost(host) ||
-  (!!host &&
-    /(^|\.)(paddle\.com|polar\.sh|stripe\.com|fastspring\.com|payhip\.com|sellfy\.com)$/.test(
-      host,
-    ));
 const social = (host: string) =>
   /(^|\.)(reddit\.com|redd\.it|news\.ycombinator\.com|x\.com|twitter\.com|t\.co)$/.test(host);
 
@@ -193,13 +196,14 @@ export async function reviewAgentProposal(
   const requestedHost = hostOf(row.merchantUrl);
   if (!requestedHost || social(requestedHost)) return { status: 'invalid_merchant_url' };
 
-  const page = await ctx.fetcher.page(row.merchantUrl);
+  const page = await ctx.fetcher.page(row.merchantUrl, {});
   const capture = {
     requestedUrl: row.merchantUrl,
     finalUrl: page.url,
     httpStatus: page.status,
     fetchedAt: new Date().toISOString(),
     hash: page.hash,
+    structureHash: page.structure?.structureHash,
     title: page.title,
     // Preserve the exact worker snapshot for read-only replay. Not copied to a proposal.
     text: page.text,
@@ -226,7 +230,7 @@ export async function reviewAgentProposal(
   d.offerKey = offerKeyFor(d, labelPresent ? (row.merchantPlan ?? '') : '');
   const payload = { product, event, deal: d };
   const identity = await verifyIdentity(ctx.fetcher, row, page.url, catalog.products, known);
-  if (sharedCheckout(finalHost)) identity.status = 'unconfirmed';
+  if (isSharedHost(finalHost)) identity.status = 'unconfirmed';
   if (identity.status === 'authority' && !known) product.website = new URL(page.url).origin;
 
   const quotes = row.evidence.map((e) => {
@@ -247,6 +251,7 @@ export async function reviewAgentProposal(
     confidence: 1,
     auditInputs: {
       merchantUrl: page.url,
+      ...(row.merchantPlan && labelPresent ? { merchantPlan: row.merchantPlan } : {}),
       // External discovery/identity sources are not offer evidence.
       upstreamText: '',
       dropped,
@@ -254,6 +259,14 @@ export async function reviewAgentProposal(
     },
   };
   const { notes } = candidate.auditInputs;
+  if (page.unsupportedStructure) notes.push('不支持的商家页面结构');
+  const blocks = page.structure && locateBlocks(page.structure, row.merchantPlan, kept);
+  if (blocks)
+    candidate.auditInputs.scope = blocks.fields.map(({ field, location, element }) => ({
+      field,
+      location,
+      element,
+    }));
   if (notice === 'ambiguous') notes.push('无法确认结束声明是否针对当前方案');
   if (identity.status === 'unconfirmed') notes.push('商家域名尚未经独立确认');
   if (page.text.length > 40000) notes.push('商家快照超过独立审校完整上下文上限');
@@ -282,10 +295,22 @@ export async function reviewAgentProposal(
     const value = d[field];
     if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
     if (
-      !kept.some(
-        (e) =>
-          e.field === field && supportsScopedClaim(d, e, scope, product.name, clauses, merchant),
-      )
+      !kept.some((e, i) => {
+        if (e.field !== field) return false;
+        const hit = blocks?.fields[i];
+        if (hit?.location === 'other_block' || hit?.location === 'ambiguous_sku') return false;
+        if (supportsScopedClaim(d, e, scope, product.name, clauses, merchant)) return true;
+        // A literal field sentence inside the unique, labelled SKU card inherits its title.
+        // It still has to pass the regular currency/role/eligibility checks, never a bare amount.
+        return (
+          hit?.location === 'sku_block' &&
+          hit.matchedBlocks === 1 &&
+          !hit.alsoUnscoped &&
+          hit.element !== 's' &&
+          hit.element !== 'del' &&
+          supportsCardClaim(d, e, merchant)
+        );
+      })
     ) {
       if (!gaps.includes(field)) gaps.push(field);
       notes.push(`缺少同一方案的字段引文：${field}`);
@@ -305,19 +330,16 @@ export async function reviewAgentProposal(
     else if (calendarDay(new Date(instant), d.dateZone) !== date)
       notes.push(`${label}时刻与当地日期不一致`);
   }
-  if (d.priceAmount !== null && d.originalAmount !== null && d.discountPercent !== null) {
-    const percent = (1 - d.priceAmount / d.originalAmount) * 100;
-    if (Math.abs(percent - d.discountPercent) > 1)
-      notes.push('实付价、原价与折扣幅度的比较基准不一致');
-  }
+  for (const issue of [discountIssue(d), billingIssue(d)]) if (issue) notes.push(issue);
   if (
-    d.priceAmount !== null &&
-    d.originalAmount !== null &&
-    d.discountAmount !== null &&
-    Math.abs(d.originalAmount - d.priceAmount - d.discountAmount) > 0.01
+    blocks?.fields.some(
+      (h) =>
+        h.location === 'other_block' ||
+        h.location === 'ambiguous_sku' ||
+        (h.field === 'priceAmount' && ['del', 's'].includes(h.element ?? '')),
+    )
   )
-    notes.push('实付价、原价与立减金额不一致');
-  // Unverified input may locate a record but cannot establish a renewal or update.
+    notes.push('商家档位或价格角色冲突');
   const supported = !notes.length && !gaps.length && dropped === 0;
   const matches = matchOffers(
     payload,

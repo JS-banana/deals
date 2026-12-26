@@ -8,8 +8,8 @@ import {
   submissionFingerprint,
 } from './agent-proposal-input.ts';
 import { readBoundedInput } from './bounded-input.ts';
-import { inspectBlocks } from './evidence-blocks.ts';
-import { createFetcher, type Fetcher } from './fetcher.ts';
+import { inspectBlocks, locateBlocks } from './evidence-blocks.ts';
+import { createFetcher, type Fetcher, type Page } from './fetcher.ts';
 import { cleanMerchantUrl } from './upstream.ts';
 import { sha256 } from './util.ts';
 
@@ -144,55 +144,56 @@ async function inspectDocuments(
   return documents;
 }
 
-/** Compare triage with the other submitted candidate, never with an implicit discovery URL. */
-export async function compareCandidatePages(
-  selected: string,
-  alternate: string,
+// Report the exact captures used for extraction. Finding an excerpt in the text
+// does not assert that it belongs to a particular SKU or applies at checkout.
+export function compareCandidatePages(
+  selected: Page,
+  other: Page | undefined,
+  route: string,
   merchantPlan: string | null,
   quotes: { field: string; quote: string }[],
-  signal: AbortSignal,
 ) {
-  const pair = z.tuple([merchantLocator, merchantLocator]).safeParse([selected, alternate]);
-  if (!pair.success) return { status: 'invalid-url' };
-  const [first, second] = pair.data;
-  const origin = new URL(first).origin;
-  if (new URL(second).origin !== origin) return { status: 'different-origin' };
-  if (documentUrl(cleanMerchantUrl(first)) === documentUrl(cleanMerchantUrl(second)))
-    return { status: 'same-document' };
+  if (!other || !selected.structure || !other.structure)
+    return { status: route === 'different-origin' ? route : 'incomplete' };
   const evidence = quotes.slice(0, 40).flatMap((q) => {
-    const parsed = agentQuote.safeParse(q);
-    return parsed.success ? [parsed.data] : [];
+    const item = agentQuote.safeParse(q);
+    return item.success ? [item.data] : [];
   });
   if (!evidence.length) return { status: 'no-quotes' };
-  const documents = await inspectDocuments(
-    [
-      { role: 'selected', url: first, evidence },
-      { role: 'alternate', url: second, evidence },
-    ],
-    merchantPlan,
-    createFetcher(signal, 1, 1000, { httpsOnly: true, onlyOrigin: origin }),
-    signal,
-  );
-  // Compare the same literal by index. A failure on the selected page isn't a missing quote.
-  const [chosen, other] = documents;
-  const alternateOnly = other?.fields.flatMap((f, i) =>
-    chosen?.fields[i]?.location === 'not_located' &&
-    (f.location === 'page_only' || f.location === 'sku_block')
-      ? [f.field]
-      : [],
-  );
-  return {
-    status: documents.some((d) => 'error' in d) ? 'incomplete' : 'compared',
-    alternateOnly: [...new Set(alternateOnly)],
-    documents: documents.map((d) => ({
-      role: d.role,
-      status: d.status,
-      ...('error' in d
-        ? { error: d.error }
-        : { bodyHash: d.bodyHash, structureHash: d.structureHash }),
-      fields: d.fields.map((f) => [f.field, f.location]),
-    })),
-  };
+  const documents = [selected.structure, other.structure].map((structure, index) => ({
+    role: index === 0 ? 'selected' : 'alternate',
+    status: index === 0 ? selected.status : other.status,
+    textHash: index === 0 ? selected.hash : other.hash,
+    structureHash: structure.structureHash,
+    fields: locateBlocks(structure, merchantPlan, evidence).fields.map((f) => [
+      f.field,
+      f.location,
+    ]),
+  }));
+  const alternateOnly = [
+    ...new Set(
+      evidence
+        .filter(
+          (_, i) =>
+            documents[0]?.fields[i]?.[1] === 'not_located' &&
+            ['page_only', 'sku_block'].includes(documents[1]?.fields[i]?.[1] ?? ''),
+        )
+        .map((e) => e.field),
+    ),
+  ];
+  const excerptOnly = [
+    ...new Set(
+      evidence
+        .filter(
+          (e) =>
+            !selected.text.includes(e.quote) &&
+            other.text.includes(e.quote) &&
+            !alternateOnly.includes(e.field),
+        )
+        .map((e) => e.field),
+    ),
+  ];
+  return { status: 'compared', alternateOnly, excerptOnly, documents };
 }
 
 export async function runEvidencePreflight(file: string, signal: AbortSignal) {

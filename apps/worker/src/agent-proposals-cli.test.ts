@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
+// Three serial CLI invocations have individual process timeouts. Allow their combined budget.
 it('main CLI is read-only by default and does not accept an apply mode', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'deal-agent-cli-'));
   try {
@@ -26,7 +27,10 @@ it('main CLI is read-only by default and does not accept an apply mode', async (
     // This intentionally has no reachable DB, so even inserting pipeline_runs would fail.
     const ordinary = run([]);
     const explicit = run(['--dry-run']);
-    expect(ordinary.status).toBe(1);
+    for (const run of [ordinary, explicit]) {
+      expect(run.error).toBeUndefined();
+      expect(run.status, run.stderr).toBe(1);
+    }
     expect(ordinary.stdout).toBe(explicit.stdout);
     expect(
       ordinary.stdout
@@ -38,9 +42,10 @@ it('main CLI is read-only by default and does not accept an apply mode', async (
       { version: 1, type: 'summary', dryRun: true, stats: { invalid_input: 1 } },
     ]);
     const apply = run(['--apply']);
+    expect(apply.error).toBeUndefined();
     expect(apply.status).toBe(1);
     expect(apply.stderr).toContain('unknown argument "--apply"');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-});
+}, 16_000);

@@ -65,7 +65,7 @@ const authorityPage = (raw: string, path: string, host: string) => {
 /** Registered authority links are observed on an independently fetched live page. */
 export async function verifyIdentity(
   fetcher: Fetcher,
-  input: AgentProposalInput,
+  input: { product: { name: string }; identity: AgentProposalInput['identity'] },
   finalUrl: string,
   catalog: IdentityProduct[],
   known: IdentityProduct | undefined,
@@ -107,6 +107,7 @@ export async function verifyIdentity(
     proof.status = 'unconfirmed';
     try {
       const raw = await fetcher.raw(claim.authorityUrl, {
+        onlyOrigin: new URL(claim.authorityUrl).origin,
         accept: 'text/html,application/xhtml+xml',
         maxBytes: 2 * 1024 * 1024,
       });
