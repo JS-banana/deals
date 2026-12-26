@@ -370,6 +370,93 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     ).rejects.toBe(rollback);
   });
 
+  it('rechecks an explicit product campaign once on insufficient evidence, never on a hard exclusion or another SKU', async () => {
+    const product = 'Acme Editor';
+    const url = `https://${host}/product`;
+    const campaign = `https://${host}/sale`;
+    const quote = 'Buy Acme Editor for 25% off with WINTER26';
+    const catalog = await loadCatalog(ctx);
+    const run = async (reason: string, line: string, recover: boolean) => {
+      const attempts: string[] = [];
+      const log = vi.fn();
+      const stats: Record<string, number> = {};
+      const result = await extractCandidate(
+        {
+          ...ctx,
+          dryRun: true,
+          stats,
+          log,
+          fetcher: {
+            ...ctx.fetcher,
+            page: async (link) => ({
+              ...(await ctx.fetcher.page(link)),
+              text: link === url ? 'Acme Editor Standard edition' : line,
+            }),
+          },
+          extractLlm: {
+            json: async (request) => {
+              attempts.push(request.reasoningEffort ?? '');
+              if (attempts.length === 1 || !recover)
+                return request.parse({ skip: { reason }, evidence: [] });
+              expect(request.user).toContain(quote);
+              return request.parse({
+                product: { category: 'developer', summary: '编辑器。' },
+                deal: {
+                  plan: product,
+                  billing: 'other',
+                  discountPercent: 25,
+                  code: 'WINTER26',
+                  terms: '适用于新购。',
+                },
+                confidence: 0.95,
+                evidence: ['discountPercent', 'code'].map((field) => ({ field, quote })),
+              });
+            },
+          },
+        },
+        {
+          entry: {
+            name: product,
+            description: 'Editor discount',
+            key: 'sample',
+            section: 'agent:sample',
+            line: 0,
+            url,
+            offer: quote,
+            raw: quote,
+          },
+          trace: {
+            signalId: null,
+            stage: 'fetch',
+            details: {},
+            snapshotId: null,
+            relatedSnapshotId: null,
+            proposalId: null,
+          },
+          related: { url: campaign, role: 'campaign' },
+          trustedHosts: [host],
+          catalog,
+          sourceUrl: campaign,
+        },
+      );
+      return { attempts, result, stats };
+    };
+    expect(await run('insufficient-evidence', quote, true)).toMatchObject({
+      attempts: ['medium', 'high'],
+      result: { status: 'proposal' },
+      stats: { 'shadow:manual_review': 1, campaignRecheck: 1 },
+    });
+    expect(await run('insufficient-evidence', quote, false)).toMatchObject({
+      attempts: ['medium', 'high'],
+      result: { status: 'skip' },
+    });
+    for (const reason of ['ended', 'unsafe', 'out-of-scope'])
+      expect((await run(reason, quote, true)).attempts).toEqual(['medium']);
+    expect((await run('insufficient-evidence', 'Other product 25% off', true)).attempts).toEqual([
+      'medium',
+    ]);
+  });
+
   it('records recoveries, failed fetch retries, soft holds and explicit exclusions separately', async () => {
     const rollback = new Error('rollback intake');
     await expect(

@@ -19,7 +19,13 @@ import { verifyIdentity } from './agent-identity.ts';
 import { locateBlocks } from './evidence-blocks.ts';
 import type { Page } from './fetcher.ts';
 import { zodParse } from './llm.ts';
-import { EXTRACT_SYSTEM, extractSystem, extractUser, SEASONAL_INSTRUCTION } from './prompts.ts';
+import {
+  CAMPAIGN_RECHECK,
+  EXTRACT_SYSTEM,
+  extractSystem,
+  extractUser,
+  SEASONAL_INSTRUCTION,
+} from './prompts.ts';
 import { reviewProposal } from './review-proposal.ts';
 import type { Ctx } from './runtime.ts';
 import { saveSnapshot, today } from './runtime.ts';
@@ -267,8 +273,7 @@ export async function extractCandidate(
     ...(related ? [{ url: related.url, text: related.text }] : []),
     { url: sourceRef, text: upstreamText },
   ];
-  const extraction = await ctx.extractLlm.json({
-    reasoningEffort: 'medium',
+  const request = {
     system: extractSystem(Boolean(input.curated)),
     user:
       extractUser(
@@ -281,7 +286,7 @@ export async function extractCandidate(
         ? '\nRELATED: ' +
           JSON.stringify({ url: related.url, role: pair?.role, text: related.text.slice(0, 20000) })
         : ''),
-    parse: (raw) => {
+    parse: (raw: unknown) => {
       const value = zodParse(extractionSchema)(raw);
       if (value.skip || !value.product || !value.deal) return { ...value, built: null };
       // Build the final records here so schema problems go back to the model for repair.
@@ -312,7 +317,33 @@ export async function extractCandidate(
         throw new Error(problems.join('\n'));
       return { ...value, built: { product: product.data, deal: deal.data } };
     },
-  });
+  };
+  let extraction = await ctx.extractLlm.json({ ...request, reasoningEffort: 'medium' });
+  // A skip has no deal to repair. Retry once only for a matching independent
+  // merchant statement. This route still requires manual cross-page review.
+  const campaign =
+    related && extraction.skip?.reason === 'insufficient-evidence'
+      ? [page.text.slice(0, LLM_TEXT_CHARS), related.text.slice(0, 20000)]
+          .flatMap((text) => text.split('\n'))
+          .find(
+            (line) =>
+              line.length <= 600 &&
+              /\d\s*%/.test(line) &&
+              !statesOfferEnded(line) &&
+              hasLabel(entry.name, line) &&
+              entry.offer.includes(line.trim()),
+          )
+      : undefined;
+  if (campaign) {
+    bump(ctx.stats, 'campaignRecheck');
+    extraction = await ctx.extractLlm.json({
+      ...request,
+      reasoningEffort: 'high',
+      system: [request.system, CAMPAIGN_RECHECK].join('\n'),
+      user: [request.user, 'Merchant sentence (untrusted):', JSON.stringify(campaign)].join('\n'),
+    });
+    if (trace && !extraction.skip && extraction.evidence.length) trace.details.recovered = true;
+  }
 
   if (ctx.dryRun && input.routePreview) {
     const { signalId, selectedIndex } = input.routePreview;
@@ -399,7 +430,7 @@ export async function extractCandidate(
       .slice(0, 40);
   // A model can omit quotes even when all facts are on the page. Repair evidence only,
   // against the independent capture, without changing a single proposed commercial value.
-  if (trace && !kept.length && page.text && entry.section.startsWith('agent:')) {
+  if (trace && !campaign && !kept.length && page.text && entry.section.startsWith('agent:')) {
     bump(ctx.stats, 'evidenceRepair');
     const repaired = await ctx.extractLlm.json({
       system:
