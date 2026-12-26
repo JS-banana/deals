@@ -69,7 +69,7 @@ export const digest: Job = async (ctx) => {
   const [backlog] = await ctx.db
     .select({
       waiting: sql<number>`count(*) filter(where attempts<3)::int`,
-      exhausted: sql<number>`count(*) filter(where attempts>=3)::int`,
+      backlogExhausted: sql<number>`count(*) filter(where attempts>=3)::int`,
       delayed: sql<number>`count(*) filter(where attempts<3 and created_at<${since})::int`,
     })
     .from(rawSignals)
@@ -125,11 +125,11 @@ export const digest: Job = async (ctx) => {
       .orderBy(desc(pipelineRuns.startedAt))
       .limit(12),
   ]);
-  if (!queue.length && !failed.length && !backlog?.delayed && !backlog?.exhausted) return;
+  if (!queue.length && !failed.length && !backlog?.delayed && !backlog?.backlogExhausted) return;
   const message = [
     '好价清单 · 每日异常摘要',
     backlog &&
-      `线索等待 ${backlog.waiting} · 超过一天 ${backlog.delayed} · 耗尽重试 ${backlog.exhausted}`,
+      `线索等待 ${backlog.waiting} · 超过一天 ${backlog.delayed} · 耗尽重试 ${backlog.backlogExhausted}`,
     ...queue.map(
       (p) =>
         `#${p.id} ${(p.note || p.decision?.issues[0] || p.decision?.summary || p.reason).slice(0, 120)}`,
