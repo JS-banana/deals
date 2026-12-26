@@ -231,6 +231,28 @@ export const proposals = pgTable(
   ],
 );
 
+/**
+ * A separately audited observation of an existing recheck draft. Never replace the original
+ * proposal, its review decision or its evidence. The snapshot supplies the observation time.
+ */
+export const updateObservations = pgTable(
+  'update_observations',
+  {
+    snapshotId: integer('snapshot_id')
+      .primaryKey()
+      .references(() => pageSnapshots.id, { onDelete: 'restrict' }),
+    proposalId: integer('proposal_id')
+      .notNull()
+      .references(() => proposals.id, { onDelete: 'cascade' }),
+    changes: jsonb('changes').$type<FieldChange[]>().notNull(),
+    evidence: jsonb('evidence').$type<Evidence[]>().notNull(),
+    auditInputs: jsonb('audit_inputs').$type<AuditInputs>().notNull(),
+    decision: jsonb('decision').$type<ShadowDecision>().notNull(),
+    confidence: real('confidence').notNull(),
+  },
+  (t) => [index('update_observations_proposal').on(t.proposalId)],
+);
+
 export const pipelineRuns = pgTable('pipeline_runs', {
   id: serial('id').primaryKey(),
   job: text('job').notNull(),

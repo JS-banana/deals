@@ -16,6 +16,7 @@ import {
   rawSignals,
   sql,
   syncState,
+  updateObservations,
 } from '@deals/db';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeStale, staleReason } from '../close-stale.ts';
@@ -1430,6 +1431,18 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
               : [],
           );
           if (creates) expect(testCtx.stats.duplicates).toBe(1);
+          // Separate campaign drafts must not create repeated-update receipts.
+          expect(
+            await tx
+              .select()
+              .from(updateObservations)
+              .where(
+                inArray(
+                  updateObservations.proposalId,
+                  drafts.map((p) => p.id),
+                ),
+              ),
+          ).toHaveLength(0);
           const live = await listDeals(testCtx.db, { productSlug: product.slug });
           expect(live).toMatchObject([
             {

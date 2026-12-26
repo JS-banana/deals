@@ -8,6 +8,7 @@ import { importSignals } from './import-signals.ts';
 import { indexNow } from './indexnow.ts';
 import { logos } from './logos.ts';
 import { digest, notifyOffers } from './notify.ts';
+import { previewUpdates } from './preview-updates.ts';
 import { prune } from './prune.ts';
 import { recheck } from './recheck.ts';
 import { refreshBundles } from './refresh-bundles.ts';
@@ -26,6 +27,7 @@ const JOBS: Record<string, Job> = {
   'refresh-deadlines': refreshBundles,
   'refresh-renewals': refreshBundles,
   'close-stale': closeStale,
+  'preview-updates': previewUpdates,
   'import-signals': importSignals,
   logos,
   'sync-upstream': syncSources('upstream'),
@@ -42,6 +44,7 @@ const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|revi
   close-stale --dry-run | close-stale --ids 12,13
   revise-pending --ids 12,13 [--dry-run]
   refresh-renewals --ids 12,13 [--dry-run]
+  preview-updates (always read-only; grouped equivalents, conflicting scalars, expiry candidates, unknowns)
   refresh-deadlines --ids 12,13 [--dry-run]
   refresh-bundles --ids 12,13 [--dry-run]
   import-signals --file <path> [--dry-run]
@@ -72,6 +75,7 @@ async function runNamed(rt: Runtime, name: string, options: JobOptions): Promise
   if (name === 'daily') return daily(rt, options);
   const job = JOBS[name];
   if (!job) throw new Error(`unknown job "${name}"\n${USAGE}`);
+  if (name === 'preview-updates') options = { ...options, dryRun: true };
   const { ok, stats } = await runJob(rt, name, options, job);
   return ok && (!name.startsWith('sync-') || !stats.errors);
 }

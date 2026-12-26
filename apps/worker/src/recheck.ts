@@ -115,7 +115,7 @@ function appearsOnPage(field: string, value: unknown, text: string): boolean {
   return true;
 }
 
-async function checkDeal(
+export async function checkDeal(
   ctx: Ctx,
   view: DealView,
   priority: boolean,
@@ -298,6 +298,7 @@ async function checkDeal(
         sourceRef: page.url,
       },
       page.text,
+      dedupeKey.startsWith('update:') ? 'recheck-update' : undefined,
     );
     bump(stats, filed ? 'proposals' : 'duplicates');
   };

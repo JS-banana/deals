@@ -27,6 +27,7 @@
 | `import-signals`         | 导入 JSONL（`--file <path>`、`--dry-run`），`sync-fast` 需设置 `SOURCE_AGENT_COLLECTED_ENABLED=true`                         |
 | `review-agent-proposals` | 按 [V1 结构化提案协议](agent-proposals.md) 独立抓取、核验并审校，输出逐条 JSONL 反馈；默认且始终只读，无入库、发布或队列更新 |
 | `prune`                  | 清理超过 30 天的历史正文，保留每个 URL 的最新快照与提案证据                                                                  |
+| `preview-updates`        | 只读扫描同一报价的多份待审更新，区分整稿等价、仅字段相同、互斥数值与过期候选；不写运行记录                                   |
 | `close-stale`            | 仅按指定 ID 关闭明确过期或已被相同新告警覆盖的提案，必须先试跑，不在定时任务中执行                                           |
 | `digest`                 | 记录过去 24 小时运营指标，通过可选的 `NOTIFY_WEBHOOK_URL` 发送待审原因和任务异常                                             |
 | `notify-offers`          | 将分数至少 90 或属于精选活动的 AI 新发布报价发到已配置的群                                                                   |
@@ -127,3 +128,12 @@ Worker 通过兼容 OpenAI 的 `/chat/completions` 接口调用模型（支持�
 - **术语表**：位于 [apps/worker/src/glossary.json](../apps/worker/src/glossary.json)（含 `version` 字段），每条格式为 `{ zh, en: [允许的译法], note? }`，第一项为规范译法。系统仅将当前批次出现的术语注入提示；译文缺少术语只记录问题，不拦截发布。
 - **质量评估**：运行 `pnpm worker translate-eval --sample 15` 对确定性样本执行完整流水线（不写字段和记忆），输出逐条中文、旧译文、新译文、分数和问题，以及平均分、≥85 占比、确定性失败数、术语缺失数和 token 消耗。建议在更换模型或修改提示词前先运行评估。
 - **修改提示词或术语表后**：更新 `apps/worker/src/prompts.ts` 的翻译提示词时需同步更新 `PROMPT_VERSION`。已有翻译记忆不会自动失效；如需全量重译，清空 `translations` 表后运行 `pnpm worker translate --refresh`。
+
+### 复查观察与待审决策 (#40)
+
+`recheck` 的一般更新先按原流程取证、翻译、独立审校；只有还需人工判断且整份审核等价时，才为既有待审稿追加观察，而不是新建待审。自动通过/拒绝、无有效审校、结束观测、告警、新增与续期均沿用原有幂等键及审批路径。查看 `/admin/proposals/<id>` 的复查记录（最近 20 条）。原稿及审批依据不被新快照替换，更早记录可按 `update_observations.proposal_id` 查询。快照清理保留已关联正文。
+
+- 必须同一报价、活动、产品、完整已发布基线、变更字段、来源、引文和引文上下文、审核输入、置信度、评分、结论、风险项。除观测日期的“新值”外不省略基线。原文找不到、引文出现多次、状态/档位变更、抓取失败、已有审批冲突或补证时不作整稿等价处理。
+- 仅对有直接商家证据、双语均完整命中已知句式的“订阅可选择月/年续订”识别同义。其他字段按值精确比较；新金额、否定词、资格与附加条款不由数字或模型相似度推断。相关页面变更仍独立审校，不承诺节省调用。
+- `pnpm worker preview-updates` 始终只读；输出中 `equivalent` 表示整稿等价；`matchingFieldFacts` 仅变更字段相同，绝不单以此关闭旧稿；`conflictingFields` 仅指同基线同字段的不同数值/布尔拟议值，并非已判定哪份正确；`expired` 复用保守过期条件。这些分类可能重叠，未分类不代表相同。没有批量关闭入口。
+- 观测指标：`checked` / `observations` 是复查和价格观测；`shadow:manual_review` 是独立审校次数；`repeatUpdateObservations` 是与现存待审事项匹配的观测（亦计入 `duplicates`），不是新审批。评估实际效果要结合运行频率、队列中新增待审及人工处理，不可把队列减少等同于通过率改善。

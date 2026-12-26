@@ -9,9 +9,11 @@ import {
   events,
   getDb,
   ne,
+  pageSnapshots,
   pipelineRuns,
   products,
   proposals,
+  updateObservations,
 } from '@deals/db';
 
 export const PROPOSAL_STATUSES = ['pending', 'approved', 'rejected'] as const;
@@ -123,4 +125,21 @@ export async function getEventRow(id: number) {
 
 export async function listRuns() {
   return getDb().select().from(pipelineRuns).orderBy(desc(pipelineRuns.startedAt)).limit(50);
+}
+
+/** Read-only provenance for repeated observations; never load raw merchant page bodies in the UI. */
+export async function recentUpdateObservations(id: number) {
+  return getDb()
+    .select({
+      snapshotId: updateObservations.snapshotId,
+      at: pageSnapshots.fetchedAt,
+      changes: updateObservations.changes,
+      decision: updateObservations.decision,
+      evidence: updateObservations.evidence,
+    })
+    .from(updateObservations)
+    .innerJoin(pageSnapshots, eq(pageSnapshots.id, updateObservations.snapshotId))
+    .where(eq(updateObservations.proposalId, id))
+    .orderBy(desc(pageSnapshots.fetchedAt), desc(pageSnapshots.id))
+    .limit(20);
 }

@@ -2,6 +2,7 @@ import { approveProposal, fileProposal, rejectProposal } from '@deals/db';
 import { type AuditCandidate, auditProposal, decideProposal, shouldExecute } from './audit.ts';
 import type { Ctx } from './runtime.ts';
 import { translatePayload } from './translate.ts';
+import { reconcileRecheck } from './update-observations.ts';
 import { bump } from './util.ts';
 
 type Submission = AuditCandidate & {
@@ -18,6 +19,7 @@ export async function reviewProposal(
   ctx: Ctx,
   proposal: Submission,
   pageText: string,
+  origin?: 'recheck-update',
 ): Promise<boolean> {
   const audit = await auditProposal(ctx, proposal, pageText);
   const decision = decideProposal(proposal, pageText, audit, ctx.config.auto);
@@ -34,7 +36,31 @@ export async function reviewProposal(
     payload = { ...payload, product: translated.product, deal: translated.deal };
   }
   const result = await ctx.db.transaction(async (tx) => {
-    const id = await fileProposal(tx, { ...proposal, payload, shadowDecision: decision });
+    let dedupeKey = proposal.dedupeKey;
+    // Never version a real auto-transition using a nondeterministic model summary: the legacy
+    // fact key still makes repeated auto-approval/rejection attempts idempotent.
+    if (
+      origin === 'recheck-update' &&
+      decision.action === 'manual_review' &&
+      decision.score !== null &&
+      proposal.dealId &&
+      proposal.snapshotId
+    ) {
+      const match = await reconcileRecheck(tx, {
+        ...proposal,
+        dealId: proposal.dealId,
+        snapshotId: proposal.snapshotId,
+        shadowDecision: decision,
+      });
+      if (match.observed) return 'repeatUpdateObservations';
+      dedupeKey = match.key;
+    }
+    const id = await fileProposal(tx, {
+      ...proposal,
+      payload,
+      dedupeKey,
+      shadowDecision: decision,
+    });
     if (id === null) return null;
     if (!execute) return 'pendingReview';
     if (decision.action === 'auto_reject') {
@@ -47,5 +73,5 @@ export async function reviewProposal(
   });
   if (result === null) return false;
   bump(ctx.stats, result);
-  return true;
+  return result !== 'repeatUpdateObservations';
 }
