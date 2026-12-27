@@ -4,14 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { shouldExecute } from './audit.ts';
 import { createLlm, LlmQuotaError } from './llm.ts';
-import {
-  budgetConfig,
-  budgetReport,
-  ModelBudgetError,
-  models,
-  recordUsage,
-  reserve,
-} from './model-budget.ts';
+import { logUsage, models, recordUsage, usageReport } from './model-usage.ts';
 import { loadConfig, type Runtime, runJob } from './runtime.ts';
 import { triage } from './triage.ts';
 
@@ -51,13 +44,13 @@ function config(extra: NodeJS.ProcessEnv = {}) {
 it('prices writes separately from reads and regular input, including reasoning just once', () => {
   const stats = {};
   // 100 ordinary inputs, 400 cached reads, 500 writes, 100 output tokens.
-  expect(recordUsage(stats, models.review, usage, true)?.nanos).toBe(2490000);
+  expect(recordUsage(stats, models.review, usage, true)?.usd).toBe(0.00249);
   expect(stats).toMatchObject({
     'llm:gpt-6.2-sol:cacheWrite': 500,
     'llm:gpt-6.2-sol:estimatedUSD': 0.00249,
   });
-  expect(recordUsage({}, models.extract, usage, true)?.nanos).toBe(1245000);
-  expect(recordUsage({}, models.small, usage, true)?.nanos).toBe(126500);
+  expect(recordUsage({}, models.extract, usage, true)?.usd).toBe(0.001245);
+  expect(recordUsage({}, models.small, usage, true)?.usd).toBe(0.0001265);
   expect(recordUsage(stats, models.review, { ...usage, prompt_tokens: 899 }, true)).toBeUndefined();
   expect(
     recordUsage(stats, models.review, { ...usage, prompt_tokens: 272001 }, true),
@@ -91,14 +84,14 @@ it('uses Luna, Terra and Sol in their own roles and holds execution until valida
   });
   expect(res.ok).toBe(true);
   expect(seen).toEqual([models.small, models.extract, models.extract, models.review, models.small]);
-  const report = budgetReport(cfg.budget);
-  expect(report.monthUSD).toBe(0.005233);
+  const report = usageReport(cfg.meterDir);
+  expect(report.monthUSD).toBeCloseTo(0.005233, 9);
   expect(report.previewMonthUSD).toBe(report.monthUSD);
-  expect(report.reservedMonthUSD).toBe(0);
+
   expect(JSON.stringify(report)).not.toMatch(/production|rules|Bearer/);
 });
 
-it('rejects missing and reused evaluation keys before fetch', async () => {
+it('does not silently bill a production key for a paid preview', async () => {
   const send = vi.fn();
   vi.stubGlobal('fetch', send);
   for (const key of ['', env.LLM_API_KEY]) {
@@ -106,104 +99,58 @@ it('rejects missing and reused evaluation keys before fetch', async () => {
       config: config({ OPENAI_EVAL_API_KEY: key }),
       signal: new AbortController().signal,
     } as Runtime;
-    const result = await runJob(rt, 'audit-eval', { dryRun: true }, async (ctx) => {
-      await ctx.reviewLlm.json(request);
+    const result = await runJob(rt, 'triage-eval', { dryRun: true }, async (ctx) => {
+      await triage(ctx, []);
     });
-    expect(result).toMatchObject({ ok: false, stats: { llmBudgetBlocked: 1 } });
+    expect(result.ok).toBe(false);
   }
   expect(send).not.toHaveBeenCalled();
 });
 
-it('shares atomic reservations across tasks and keeps unresolved spend until rollover', () => {
-  const budget = budgetConfig({
-    LLM_METER_DIR: dir,
-    LLM_DAILY_BUDGET_USD: '0.1',
-    LLM_MONTHLY_BUDGET_USD: '0.15',
+it('does not gate requests on previous spend, log availability, or missing usage', async () => {
+  const cfg = config({ LLM_DAILY_BUDGET_USD: '0', LLM_MONTHLY_BUDGET_USD: '0' });
+  const stats = {};
+  const meter = { dir, job: 'recheck', dryRun: false };
+  logUsage(meter, stats, models.review, { input: 1000, cached: 0, written: 0, output: 1, usd: 50 });
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(success())
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '{}' } }] }))
+    .mockResolvedValueOnce(success());
+  vi.stubGlobal('fetch', send);
+  const llm = createLlm(cfg.review, stats, new AbortController().signal, 1, [], meter);
+  await llm.json(request);
+  await llm.json(request);
+  expect(usageReport(dir)).toMatchObject({ dayUSD: 50.00249, monthUSD: 50.00249, unpriced: 1 });
+  const path = join(dir, 'not-a-directory');
+  writeFileSync(path, 'x');
+  const unavailable = createLlm(cfg.review, stats, new AbortController().signal, 1, [], {
+    ...meter,
+    dir: path,
   });
-  const prod = { budget, job: 'recheck', dryRun: false };
-  const test = { budget: { ...budget }, job: 'audit-eval', dryRun: true };
-  const start = new Date('2026-12-29T23:59:59Z'),
-    tomorrow = new Date('2026-12-30T00:00:00Z'),
-    nextMonth = new Date('2027-01-01T00:00:00Z');
-  const finish = reserve(prod, models.review, 100, 8192, start);
-  expect(budgetReport(budget, start).warning).toBe(true);
-  expect(() => reserve(test, models.review, 100, 8192, start)).toThrow(ModelBudgetError);
-  finish('rejected');
-  expect(budgetReport(budget, start).dayUSD).toBe(0);
-  reserve(prod, models.review, 100, 8192, start);
-  expect(budgetReport(budget, tomorrow).dayUSD).toBe(0);
-  expect(() => reserve(test, models.review, 100, 8192, tomorrow)).toThrow(ModelBudgetError);
-  reserve(test, models.review, 100, 8192, nextMonth);
-  const report = budgetReport(budget, nextMonth);
-  expect(report.monthUSD).toBeGreaterThan(0.08);
-  expect(report.monthUSD).toBe(report.reservedMonthUSD);
-  expect(report.usage).toHaveLength(1);
+  await expect(unavailable.json(request)).resolves.toEqual({ results: [] });
+  expect(stats).toMatchObject({ llmCalls: 3, unpricedCalls: 1, usageLogErrors: 1 });
+  expect(send).toHaveBeenCalledTimes(3);
 });
 
-it('charges JSON repair separately, releases rejected calls and keeps missing usage reserved', async () => {
-  const cfg = config();
-  const meter = { budget: cfg.budget, job: 'recheck', dryRun: false };
-  const llm = createLlm(cfg.llm, {}, new AbortController().signal, 1, [], meter);
+it('records both attempts of JSON repair and respects a real provider rejection', async () => {
+  const stats = {};
+  const llm = createLlm(config().llm, stats, new AbortController().signal, 1, [], {
+    dir,
+    job: 'test',
+    dryRun: false,
+  });
   vi.stubGlobal(
     'fetch',
     vi
       .fn()
       .mockResolvedValueOnce(Response.json({ usage, choices: [{ message: { content: 'oops' } }] }))
       .mockResolvedValueOnce(success())
-      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '{}' } }] }))
       .mockResolvedValueOnce(
         Response.json({ error: { type: 'insufficient_quota' } }, { status: 429 }),
       ),
   );
   await llm.json(request);
-  expect(budgetReport(cfg.budget).monthUSD).toBe(0.00249);
-  await llm.json(request);
-  const prior = budgetReport(cfg.budget);
-  expect(prior.reservedMonthUSD).toBeGreaterThan(0);
   await expect(llm.json(request)).rejects.toThrow(LlmQuotaError);
-  expect(budgetReport(cfg.budget).monthUSD).toBe(prior.monthUSD);
-});
-
-it('does not send requests when disabled, unpriced, or overridden', async () => {
-  const send = vi.fn();
-  vi.stubGlobal('fetch', send);
-  const cfg = config();
-  const meter = { budget: cfg.budget, job: 'recheck', dryRun: false };
-  for (const provider of [
-    { ...cfg.llm, model: 'other' },
-    { ...cfg.llm, extraBody: { model: 'gpt-6.3-astra' } },
-    { ...cfg.llm, extraBody: { service_tier: 'fast' } },
-    cfg.llm,
-  ]) {
-    if (provider === cfg.llm) meter.budget.daily = 0;
-    const llm = createLlm(provider, {}, new AbortController().signal, 1, [], meter);
-    await expect(llm.json(request)).rejects.toThrow(ModelBudgetError);
-  }
-  expect(send).not.toHaveBeenCalled();
-  expect(() => budgetConfig({ LLM_DAILY_BUDGET_USD: '-1' })).toThrow();
-});
-
-it('preserves custom deployments and fails closed if the OpenAI meter is unavailable', async () => {
-  const custom = loadConfig({
-    LLM_BASE_URL: 'https://fixture.invalid/v1',
-    LLM_MODEL: 'custom',
-    TRIAGE_MODEL: 'small',
-  });
-  expect(custom.llm.model).toBe('custom');
-  expect(custom.triageModel).toBe('small');
-  expect(custom.review.model).toBe('custom');
-  const send = vi.fn();
-  vi.stubGlobal('fetch', send);
-  const cfg = config();
-  writeFileSync(join(dir, 'usage.sqlite'), 'unreadable ledger');
-  const llm = createLlm(cfg.llm, {}, new AbortController().signal, 1, [], {
-    job: 'test',
-    budget: cfg.budget,
-    dryRun: false,
-  });
-  await expect(llm.json(request)).rejects.toThrow(ModelBudgetError);
-  await expect(createLlm(cfg.llm, {}, new AbortController().signal).json(request)).rejects.toThrow(
-    ModelBudgetError,
-  );
-  expect(send).not.toHaveBeenCalled();
+  expect(usageReport(dir)).toMatchObject({ monthUSD: 0.00249, usage: [{ calls: 2 }] });
 });

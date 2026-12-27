@@ -61,3 +61,42 @@ Return JSON {"results":[{"id":0,"isDeal":true,"productName":"Name","offerType":"
     },
   });
 }
+
+// Second looks carry up to 10k characters each. Keep batches near the first pass's
+// 18 × 2.4k context. Map the validated local IDs back to the original input slots.
+type Decision = Awaited<ReturnType<typeof triage>>[number];
+export async function secondLooks(
+  ctx: Ctx,
+  signals: RawSignal[],
+  decisions: Decision[],
+  day = today(),
+) {
+  const selected = signals.flatMap((signal, index) => {
+    const decision = decisions[index];
+    return decision && needsSecondLook(signal, decision) ? [{ signal, index }] : [];
+  });
+  const results = new Map<number, Decision | Error>();
+  const batchSize = 4;
+  for (let i = 0; i < selected.length; i += batchSize) {
+    ctx.signal.throwIfAborted();
+    const group = selected.slice(i, i + batchSize);
+    try {
+      const checked = await triage(
+        ctx,
+        group.map((item) => item.signal),
+        true,
+        day,
+      );
+      for (const [offset, item] of group.entries()) {
+        const decision = checked[offset];
+        if (!decision) throw new Error('missing second-look classification');
+        results.set(item.index, { ...decision, id: item.index });
+      }
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      for (const { index } of group)
+        results.set(index, error instanceof Error ? error : new Error('second look failed'));
+    }
+  }
+  return results;
+}

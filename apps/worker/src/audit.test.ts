@@ -1421,3 +1421,24 @@ describe('refined merchant quote matchers', () => {
     ).toEqual(expect.arrayContaining(['priceAmount', 'originalAmount']));
   });
 });
+
+it('compacts repeated audit quotes only within the exact source and text', () => {
+  const quote = 'Pro $19 through December 1';
+  const entries = [
+    { field: 'priceAmount', url: merchant, quote },
+    { field: 'endsOn', url: merchant, quote },
+    { field: 'code', url: upstream, quote },
+    { field: 'plan', url: merchant, quote: quote.toLowerCase() },
+  ];
+  const original = structuredClone(entries);
+  const input = JSON.parse(
+    auditUser(candidate.payload, [], entries, { url: merchant, text: page }, '', '2026-11-24'),
+  );
+  expect(input.evidence).toEqual([
+    { url: merchant, quote, fields: ['priceAmount', 'endsOn'] },
+    { url: upstream, quote, fields: ['code'] },
+    { url: merchant, quote: quote.toLowerCase(), fields: ['plan'] },
+  ]);
+  expect(input.PAGE.text).toBe(page);
+  expect(entries).toEqual(original);
+});

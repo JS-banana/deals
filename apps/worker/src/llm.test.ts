@@ -5,7 +5,7 @@ const messages = [{ role: 'user' as const, content: 'hi' }];
 
 describe('model quota and rate limits', () => {
   const config = {
-    baseUrl: 'https://fixture.invalid/v1',
+    baseUrl: 'https://api.openai.com/v1',
     apiKey: 'test',
     model: 'm',
     extraBody: {},

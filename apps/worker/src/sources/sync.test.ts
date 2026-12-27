@@ -25,7 +25,6 @@ import { readBlocks } from '../evidence-blocks.ts';
 import { extractCandidate, offerKeyFor } from '../extract.ts';
 import { parseSignalRow } from '../import-signals.ts';
 import { type Llm, LlmQuotaError } from '../llm.ts';
-import { ModelBudgetError } from '../model-budget.ts';
 import { pruneSnapshots } from '../prune.ts';
 import { recheck } from '../recheck.ts';
 import { refreshBundles } from '../refresh-bundles.ts';
@@ -562,7 +561,26 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         };
         const catalog = await loadCatalog(testCtx);
         catalog.events = catalog.events.filter((e) => e.slug === prefix);
-        for (let i = 0; i < 4; i++) await syncSource(testCtx, source, catalog);
+        // A failed follow-up batch leaves only its own leads queued. Successful
+        // first-pass decisions still reach their normal fetch/review paths.
+        await syncSource(
+          {
+            ...testCtx,
+            secondLookLlm: {
+              json: async () => {
+                throw new Error('offline');
+              },
+            },
+          },
+          source,
+          catalog,
+        );
+        const [held] = await tx
+          .select()
+          .from(rawSignals)
+          .where(sql`source_id=${source.id} and signal->>'title'='coupon'`);
+        expect(held).toMatchObject({ attempts: 0, processedAt: null });
+        for (let i = 1; i < 4; i++) await syncSource(testCtx, source, catalog);
         const results = await tx.select().from(signalResults).orderBy(signalResults.id);
         const rows = await tx.select().from(rawSignals).where(eq(rawSignals.sourceId, source.id));
         const outcomes = (title: string) =>
@@ -575,6 +593,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           { outcome: 'excluded', reason: 'unsafe', snapshotId: null },
         ]);
         expect(outcomes('coupon')).toMatchObject([
+          { stage: 'triage', outcome: 'retry', reason: 'triage-unavailable' },
           {
             stage: 'review',
             outcome: 'proposal',
@@ -647,16 +666,6 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         await expect(
           syncSource({ ...runner, triageLlm: llm, extractLlm: exhausted }, source, catalog),
         ).rejects.toThrow(LlmQuotaError);
-        const budgetBlocked: Llm = {
-          json: async () => {
-            throw new ModelBudgetError('budget exceeded');
-          },
-        };
-        for (const stage of ['triageLlm', 'extractLlm', 'reviewLlm']) {
-          await expect(
-            syncSource({ ...runner, triageLlm: llm, [stage]: budgetBlocked }, source, catalog),
-          ).rejects.toThrow(ModelBudgetError);
-        }
         const [preserved] = await tx.select().from(rawSignals).where(eq(rawSignals.id, lead.id));
         expect(preserved).toMatchObject({ attempts: 2, processedAt: null });
         await syncSource(
@@ -698,9 +707,6 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
             reason: 'llm-quota-exhausted',
             snapshotId: expect.any(Number),
           },
-          { stage: 'triage', outcome: 'retry', reason: 'llm-budget-blocked' },
-          { stage: 'extract', outcome: 'retry', reason: 'llm-budget-blocked' },
-          { stage: 'review', outcome: 'retry', reason: 'llm-budget-blocked' },
           { outcome: 'proposal' },
         ]);
         const id = checks.at(-1)?.proposalId;

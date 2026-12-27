@@ -1,6 +1,6 @@
 import { type RawSignal, sql } from '@deals/db';
 import type { Job } from './runtime.ts';
-import { needsSecondLook, triage } from './triage.ts';
+import { secondLooks, triage } from './triage.ts';
 import { bump } from './util.ts';
 
 // Older signals do not have result IDs. Only pair exact singleton matches with their
@@ -29,12 +29,9 @@ export const triageEval: Job = async (ctx) => {
     for (let i = 0; i < group.length; i += 18) {
       ctx.signal.throwIfAborted();
       const batch = group.slice(i, i + 18);
-      const decisions = await triage(
-        ctx,
-        batch.map((r) => r.signal),
-        false,
-        day,
-      );
+      const signals = batch.map((r) => r.signal);
+      const decisions = await triage(ctx, signals, false, day);
+      const reviews = await secondLooks(ctx, signals, decisions, day);
       for (const [index, r] of batch.entries()) {
         let decision = decisions[index];
         if (!decision) throw new Error('incomplete evaluation');
@@ -42,10 +39,10 @@ export const triageEval: Job = async (ctx) => {
         bump(stats, approved ? 'approved' : 'rejected');
         if (approved && r.edited) bump(stats, 'edited');
         if (approved && decision.isDeal && decision.merchantUrl) bump(stats, 'approvedFirst');
-        if (needsSecondLook(r.signal, decision)) {
+        const check = reviews.get(index);
+        if (check instanceof Error) throw check;
+        if (check) {
           bump(stats, 'secondLook');
-          const [check] = await triage(ctx, [r.signal], true, day);
-          if (!check) throw new Error('incomplete second look');
           decision = check;
         }
         if (decision.isDeal && decision.merchantUrl)

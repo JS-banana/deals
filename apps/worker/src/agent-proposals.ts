@@ -24,7 +24,6 @@ import { locateBlocks } from './evidence-blocks.ts';
 import { offerKeyFor } from './extract.ts';
 import { createFetcher, type Fetcher } from './fetcher.ts';
 import type { Llm } from './llm.ts';
-import { ModelBudgetError } from './model-budget.ts';
 import { type Config, jobModels, type Runtime } from './runtime.ts';
 import { httpsLink } from './sources/types.ts';
 import { hostOf, isSharedHost, slugify } from './upstream.ts';
@@ -476,15 +475,12 @@ export async function reviewAgentBatch(
           evidence: result.candidate.evidence,
         });
       }
-    } catch (error) {
+    } catch {
       ctx.signal.throwIfAborted();
       emit({
         ...envelope,
         status: 'evaluation_error',
-        reason:
-          error instanceof ModelBudgetError
-            ? 'llm-budget-blocked'
-            : 'unable to finish candidate evaluation',
+        reason: 'unable to finish candidate evaluation',
       });
       bump(stats, 'evaluation_error');
     }

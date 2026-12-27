@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type Meter, ModelBudgetError, recordUsage, reserve, type Usage } from './model-budget.ts';
+import { logUsage, type Meter, recordUsage, type Usage } from './model-usage.ts';
 import { bump, createLimiter, errorMessage, type Stats, sleep } from './util.ts';
 
 export { recordUsage };
@@ -75,11 +75,11 @@ export function requestBody(
     ? { max_completion_tokens: maxTokens }
     : { max_tokens: maxTokens, temperature: options.temperature ?? 0.1 };
   return {
-    model,
     messages,
     response_format: { type: 'json_object' },
     ...provider,
     ...config.extraBody,
+    model,
     ...(openai && options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
   };
 }
@@ -118,10 +118,8 @@ export function createLlm(
 
   async function attempt(messages: Message[], options: CallOptions): Promise<string> {
     const { baseUrl, apiKey, model } = config;
-    if (baseUrl && isOpenAi(baseUrl) && (!meter || new URL(baseUrl).protocol !== 'https:'))
-      throw new ModelBudgetError('OpenAI calls require HTTPS and an active budget meter');
     if (meter?.dryRun && !apiKey)
-      throw new ModelBudgetError('Set a separate OPENAI_EVAL_API_KEY for paid previews');
+      throw new Error('Set a separate OPENAI_EVAL_API_KEY for paid previews');
     if (!baseUrl || !apiKey || !model)
       throw new Error('LLM_BASE_URL, LLM_API_KEY and LLM_MODEL must be set');
     const endpoint = baseUrl.replace(/\/+$/, '');
@@ -130,44 +128,18 @@ export function createLlm(
       bump(stats, 'llmQuotaSkipped');
       throw new LlmQuotaError();
     }
-    const body = requestBody({ ...config, baseUrl }, model, messages, options);
-    let settle: ReturnType<typeof reserve> | undefined;
-    if (meter) {
-      // Meter only the single text completion we requested. Do not allow an extra body
-      // to select another model, tier, tools or retention period outside its estimate.
-      if (
-        Object.keys(config.extraBody).some(
-          (k) => k !== 'reasoning_effort' && k !== 'service_tier',
-        ) ||
-        (body.service_tier && body.service_tier !== 'default')
-      )
-        throw new ModelBudgetError('Unsupported OpenAI request overrides for metered calls');
-      body.service_tier = 'default';
-      try {
-        settle = reserve(
-          meter,
-          model,
-          Buffer.byteLength(JSON.stringify(body)),
-          options.maxTokens ?? MAX_OUTPUT_TOKENS,
-        );
-      } catch (error) {
-        if (error instanceof ModelBudgetError) throw error;
-        throw new ModelBudgetError('OpenAI budget ledger unavailable');
-      }
-    }
     let response: Response;
     try {
       response = await fetch(`${endpoint}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(body),
+        body: JSON.stringify(requestBody({ ...config, baseUrl }, model, messages, options)),
         signal: AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs ?? TIMEOUT_MS)]),
       });
     } catch (error) {
       if (signal.aborted) throw error;
       throw new RetryableError(`LLM network error: ${errorMessage(error)}`);
     }
-    if (!response.ok) settle?.('rejected');
     if (response.status === 429) {
       const body = (await response.json().catch(() => null)) as {
         error?: { type?: string; code?: string };
@@ -207,7 +179,7 @@ export function createLlm(
       data.usage,
       isOpenAi(baseUrl) && (!data.service_tier || data.service_tier === 'default'),
     );
-    if (cost) settle?.(cost);
+    if (meter) logUsage(meter, stats, model, cost);
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') {
       bump(stats, 'truncated');
@@ -227,7 +199,6 @@ export function createLlm(
         try {
           return await attempt(messages, options);
         } catch (error) {
-          if (error instanceof ModelBudgetError) bump(stats, 'llmBudgetBlocked');
           if (!(error instanceof RetryableError) || n >= MAX_ATTEMPTS || signal.aborted)
             throw error;
           const backoff = error.retryAfterMs ?? 1000 * 2 ** (n - 1) + Math.random() * 500;

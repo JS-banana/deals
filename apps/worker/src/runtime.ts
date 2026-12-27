@@ -2,7 +2,7 @@ import { calendarDay } from '@deals/core';
 import { createDb, type Db, eq, pageSnapshots, pipelineRuns } from '@deals/db';
 import { createFetcher, type Fetcher, type Page } from './fetcher.ts';
 import { createLlm, isOpenAi, type Llm, type LlmConfig, LlmQuotaError } from './llm.ts';
-import { budgetConfig, models } from './model-budget.ts';
+import { models, usageDir } from './model-usage.ts';
 import { errorMessage, type Stats } from './util.ts';
 
 export interface Config {
@@ -14,7 +14,7 @@ export interface Config {
   indexNowKey: string | undefined;
   /** Extraction and recheck. */
   llm: LlmConfig;
-  budget: ReturnType<typeof budgetConfig>;
+  meterDir: string;
   evalKey: string | undefined;
   triageModel?: string;
   /** Translation: TRANSLATE_* when all three are set, otherwise the same provider as `llm`. */
@@ -92,7 +92,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   return {
     review: reviewer,
-    budget: budgetConfig(env),
+    meterDir: usageDir(env),
     evalKey: [llm, translate, reviewer].some((c) => c.apiKey?.trim() === evalKey)
       ? undefined
       : evalKey,
@@ -175,7 +175,7 @@ export function jobModels(rt: Runtime, job: string, dryRun: boolean, stats: Stat
       rt.signal,
       concurrency,
       exhausted,
-      openAI ? { job, dryRun, budget: rt.config.budget } : undefined,
+      openAI ? { job, dryRun, dir: rt.config.meterDir } : undefined,
     );
   };
 }
@@ -231,7 +231,6 @@ export async function runJob(
     write(`failed: ${error}`);
   }
   // A reviewer or translator may have caught the error and used its normal safe fallback.
-  if (!error && stats.llmBudgetBlocked) error = 'OpenAI budget or evaluation access blocked';
   if (!error && stats.llmQuotaExhausted) error = new LlmQuotaError().message;
   // Partial failure must be visible even when an adapter deliberately isolated the error.
   if (!error && (stats.errors || stats.failedJobs || stats.notifyFailed || stats.exhausted))

@@ -5,7 +5,6 @@
 import { z } from 'zod';
 import { type GlossaryEntry, glossaryBlock, glossaryIssues, selectGlossary } from './glossary.ts';
 import { type Llm, zodParse } from './llm.ts';
-import { ModelBudgetError } from './model-budget.ts';
 import { itemsUser, reviewSystem, reviseSystem, translateSystem } from './prompts.ts';
 import { bump, errorMessage, mapPool, type Stats } from './util.ts';
 
@@ -25,7 +24,7 @@ export interface PipelineOptions {
 }
 
 const isFatalProviderError = (error: unknown) =>
-  error instanceof ModelBudgetError || /\bLLM HTTP (401|402|403|429)\b/.test(errorMessage(error));
+  /\bLLM HTTP (401|402|403|429)\b/.test(errorMessage(error));
 
 export interface Source {
   id: string;
