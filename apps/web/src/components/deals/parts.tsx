@@ -222,7 +222,7 @@ export function DeadlineText({
 }: {
   due: Deadline;
   className?: string;
-  /** Inside a narrow `@container` card, drop the absolute date instead of truncating it. */
+  /** In cards, only use spare space for the absolute date so it never pushes the code down. */
   compact?: boolean;
 }) {
   return (
@@ -233,7 +233,7 @@ export function DeadlineText({
         <span
           className={cn(
             'truncate text-muted-foreground tabular-nums',
-            compact && 'hidden @[21rem]:inline',
+            compact && 'hidden w-0 grow @[21rem]:inline',
           )}
         >
           · {due.secondary}

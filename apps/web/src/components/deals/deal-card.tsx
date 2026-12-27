@@ -76,8 +76,8 @@ export function DealCard({ deal, now }: { deal: DealView; now: Date }) {
         <PriceLine parts={priceParts(deal, locale, t)} className="mt-1.5" />
       </div>
 
-      <footer className="mt-3 flex items-center justify-between gap-3 border-t border-dashed pt-3">
-        <DeadlineText due={deadline(deal, now, t, fmt)} className="text-xs" compact />
+      <footer className="mt-3 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-t border-dashed pt-3">
+        <DeadlineText due={deadline(deal, now, t, fmt)} className="flex-auto text-xs" compact />
         <CouponChip deal={deal} />
       </footer>
     </article>
