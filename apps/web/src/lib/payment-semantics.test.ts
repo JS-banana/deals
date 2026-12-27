@@ -36,6 +36,34 @@ describe('payment frequency is independent of entitlement', () => {
     const oneTime = locale === 'en' ? 'one-time payment' : '一次性付费';
     const yearly = locale === 'en' ? '/ year' : '/ 年';
 
+    it(`uses the bundle price instead of its full inventory as the headline (${locale})`, () => {
+      const base = paymentDeals[0];
+      if (!base) throw new Error('missing fixture');
+      const items = Array.from({ length: 22 }, (_, i) => `Outdoor environment asset ${i + 1}`);
+      const benefitSummary = {
+        en: `Pay $5 to get 22 items: ${items.join(', ')}`,
+        zh: `支付 $5 可获得 22 项内容：${items.join('、')}`,
+      };
+      const bundle = { ...base, offerType: 'bundle' as const, benefitSummary };
+      expect(priceParts(bundle, locale, t)).toMatchObject({ benefit: null, price: '$5' });
+      expect(compareRow(bundle, now, locale, t, fmt).price).toBe(`$5 ${oneTime}`);
+      expect(priceParts({ ...bundle, priceAmount: 0 }, locale, t).benefit).toBeNull();
+      expect(priceParts({ ...bundle, priceAmount: null }, locale, t).benefit).toBe(
+        benefitSummary[locale],
+      );
+    });
+
+    it.each(['free_credit', 'free_trial'] as const)(
+      `keeps the %s benefit in the headline even with a zero price (${locale})`,
+      (offerType) => {
+        const base = paymentDeals[0];
+        if (!base) throw new Error('missing fixture');
+        const benefitSummary = { en: '30 days of access', zh: '30 天使用权' };
+        const deal = { ...base, offerType, benefitSummary, priceAmount: 0 };
+        expect(priceParts(deal, locale, t).benefit).toBe(benefitSummary[locale]);
+      },
+    );
+
     it('does not present an introductory month as a year or repeat an inconsistent percentage', () => {
       const base = paymentDeals[0];
       if (!base) throw new Error('missing fixture');

@@ -197,7 +197,7 @@ export function DealFacts({
   ].filter(([, value]) => value);
 
   return (
-    <div className={modal ? 'space-y-3.5' : undefined}>
+    <div className={cn('wrap-anywhere', modal && 'space-y-3.5')}>
       {modal && notes.length > 0 && (
         <section className="space-y-3" aria-labelledby="offer-notes-title">
           <h3 id="offer-notes-title" className="text-sm font-medium text-foreground">
@@ -288,10 +288,10 @@ export function DealHistory({
                 )}
               </span>
               <span className="flex items-center gap-3 tabular-nums">
-                <span className="font-medium">
+                <span className="line-clamp-2 font-medium wrap-anywhere">
                   {price.benefit ?? price.price ?? price.discount}
                 </span>
-                <span className="text-muted-foreground">{due.primary}</span>
+                <span className="shrink-0 text-muted-foreground">{due.primary}</span>
               </span>
             </li>
           );

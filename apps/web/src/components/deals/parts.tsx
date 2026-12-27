@@ -86,8 +86,8 @@ export function PriceLine({
       {parts.benefit ? (
         <strong
           className={cn(
-            'leading-snug text-live-foreground',
-            size === 'lg' ? 'text-2xl' : 'text-lg',
+            'min-w-0 wrap-anywhere text-live-foreground',
+            size === 'lg' ? 'line-clamp-3 text-2xl' : 'line-clamp-2 text-lg',
           )}
         >
           {parts.benefit}

@@ -171,13 +171,16 @@ export function priceParts(d: DealView, locale: Locale, t: T): PriceParts {
   }
   const unit = d.billing === 'other' || billingIssue(d) ? null : t(`billing.${d.billing}`);
   const planSaysUnit = unit && pick(d.plan, locale).toLowerCase().includes(unit.toLowerCase());
+  const price = money(d.priceAmount);
+  // Bundle benefits can enumerate an entire tier. DealFacts shows that list in full.
+  const showBenefit =
+    d.offerType === 'free_credit' ||
+    d.offerType === 'free_trial' ||
+    (d.offerType === 'bundle' && price === null);
   return {
-    benefit:
-      d.offerType !== 'discount' && d.offerType !== 'lifetime'
-        ? pick(d.benefitSummary, locale) || null
-        : null,
+    benefit: showBenefit ? pick(d.benefitSummary, locale) || null : null,
     estimate: money(d.estimatedValue),
-    price: money(d.priceAmount),
+    price,
     priceSplit:
       d.priceAmount !== null && d.currency ? moneyParts(d.priceAmount, d.currency, locale) : null,
     unit: planSaysUnit ? null : unit,
