@@ -1,7 +1,8 @@
 import { calendarDay } from '@deals/core';
 import { createDb, type Db, eq, pageSnapshots, pipelineRuns } from '@deals/db';
 import { createFetcher, type Fetcher, type Page } from './fetcher.ts';
-import { createLlm, type Llm, type LlmConfig, LlmQuotaError } from './llm.ts';
+import { createLlm, isOpenAi, type Llm, type LlmConfig, LlmQuotaError } from './llm.ts';
+import { budgetConfig, models } from './model-budget.ts';
 import { errorMessage, type Stats } from './util.ts';
 
 export interface Config {
@@ -13,12 +14,15 @@ export interface Config {
   indexNowKey: string | undefined;
   /** Extraction and recheck. */
   llm: LlmConfig;
+  budget: ReturnType<typeof budgetConfig>;
+  evalKey: string | undefined;
   triageModel?: string;
   /** Translation: TRANSLATE_* when all three are set, otherwise the same provider as `llm`. */
   translate: LlmConfig;
   translateReview: boolean;
   review: LlmConfig;
   auto: {
+    shadowOnly?: boolean;
     create: boolean;
     update: boolean;
     reject: boolean;
@@ -68,6 +72,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           timeoutMs: TRANSLATE_TIMEOUT_MS,
         }
       : translate;
+  // Pin OpenAI roles even on hosts still configured with the old Astra reviewer.
+  // Keep other providers' endpoints, credentials and model names independent.
+  const openAI = isOpenAi(llm.baseUrl ?? '');
+  if (openAI) {
+    llm.model = models.extract;
+    llm.timeoutMs = 240_000;
+  }
+  if (isOpenAi(translate.baseUrl ?? '')) translate.model = models.small;
+  const sol = isOpenAi(review.baseUrl ?? '');
+  const reviewer = sol ? { ...review, model: models.review } : review;
+  const triageModel = openAI ? models.small : env.TRIAGE_MODEL?.trim();
+  const evalKey = env.OPENAI_EVAL_API_KEY?.trim();
   const threshold = (key: string, fallback: number, min: number, max: number) => {
     const value = env[key]?.trim() ? Number(env[key]) : fallback;
     if (!Number.isFinite(value) || value < min || value > max)
@@ -75,9 +91,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     return value;
   };
   return {
-    review,
-    ...(env.TRIAGE_MODEL?.trim() ? { triageModel: env.TRIAGE_MODEL.trim() } : {}),
+    review: reviewer,
+    budget: budgetConfig(env),
+    evalKey: [llm, translate, reviewer].some((c) => c.apiKey?.trim() === evalKey)
+      ? undefined
+      : evalKey,
+    ...(triageModel ? { triageModel } : {}),
     auto: {
+      shadowOnly: sol && env.SOL_REVIEW_VALIDATED !== 'true',
       create: env.AUTO_APPROVE_CREATE === 'true',
       update: env.AUTO_APPROVE_UPDATE === 'true',
       reject: env.AUTO_REJECT_ENABLED === 'true',
@@ -117,6 +138,7 @@ export interface Ctx extends JobOptions {
   stats: Stats;
   extractLlm: Llm;
   triageLlm?: Llm;
+  secondLookLlm?: Llm;
   translateLlm: Llm;
   reviewLlm: Llm;
   fetcher: Fetcher;
@@ -142,6 +164,22 @@ export function createRuntime(signal: AbortSignal): Runtime {
   return { db: createDb(config.databaseUrl), config, signal };
 }
 
+export function jobModels(rt: Runtime, job: string, dryRun: boolean, stats: Stats) {
+  const exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [];
+  return (config: LlmConfig, concurrency = 2) => {
+    const openAI = isOpenAi(config.baseUrl ?? '');
+    const selected = openAI && dryRun ? { ...config, apiKey: rt.config.evalKey } : config;
+    return createLlm(
+      selected,
+      stats,
+      rt.signal,
+      concurrency,
+      exhausted,
+      openAI ? { job, dryRun, budget: rt.config.budget } : undefined,
+    );
+  };
+}
+
 /**
  * Run a job inside a `pipeline_runs` row. Never throws: a failure is recorded and returned so
  * callers (`daily`, `schedule`) can carry on with the next job. Dry runs are not recorded.
@@ -153,10 +191,8 @@ export async function runJob(
   job: Job,
 ): Promise<{ ok: boolean; stats: Stats }> {
   const stats: Stats = {};
-  // Share quota failures only within this run. The next scheduled job probes again.
-  const exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [];
-  const client = (config: LlmConfig, concurrency = 2) =>
-    createLlm(config, stats, rt.signal, concurrency, exhausted);
+  const client = jobModels(rt, name, options.dryRun, stats);
+  const extractLlm = client(rt.config.llm);
   const write = (message: string) => log(name, message);
   const ctx: Ctx = {
     ...options,
@@ -170,7 +206,8 @@ export async function runJob(
           triageLlm: client({ ...rt.config.llm, model: rt.config.triageModel }),
         }
       : {}),
-    extractLlm: client(rt.config.llm),
+    extractLlm,
+    ...(isOpenAi(rt.config.llm.baseUrl ?? '') ? { secondLookLlm: extractLlm } : {}),
     translateLlm: client(rt.config.translate, 3),
     reviewLlm: client(rt.config.review),
     fetcher: createFetcher(rt.signal),
@@ -194,6 +231,7 @@ export async function runJob(
     write(`failed: ${error}`);
   }
   // A reviewer or translator may have caught the error and used its normal safe fallback.
+  if (!error && stats.llmBudgetBlocked) error = 'OpenAI budget or evaluation access blocked';
   if (!error && stats.llmQuotaExhausted) error = new LlmQuotaError().message;
   // Partial failure must be visible even when an adapter deliberately isolated the error.
   if (!error && (stats.errors || stats.failedJobs || stats.notifyFailed || stats.exhausted))

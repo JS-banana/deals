@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import { extractCandidate } from '../extract.ts';
 import { LlmQuotaError } from '../llm.ts';
+import { ModelBudgetError } from '../model-budget.ts';
 import type { Ctx, Job } from '../runtime.ts';
 import { needsSecondLook, triage } from '../triage.ts';
 import {
@@ -178,6 +179,12 @@ async function examine(
   return result.status === 'proposal' ? (result.filed ? 'proposals' : 'duplicates') : result.reason;
 }
 
+function providerHold(error: unknown) {
+  if (error instanceof LlmQuotaError) return 'llm-quota-exhausted';
+  if (error instanceof ModelBudgetError) return 'llm-budget-blocked';
+  return null;
+}
+
 export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalog) {
   const key = `source:${source.id}`;
   const limit = ctx.limit ?? source.quota;
@@ -275,7 +282,7 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
         : await triage(ctx, batch)
             .catch(async (error) => {
               ctx.signal.throwIfAborted();
-              if (!ctx.triageLlm || error instanceof LlmQuotaError) throw error;
+              if (!ctx.triageLlm || providerHold(error)) throw error;
               bump(ctx.stats, 'triageFallback');
               return triage({ ...ctx, triageLlm: undefined }, batch);
             })
@@ -291,10 +298,7 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
                           signalId: row.id,
                           stage: 'triage' as const,
                           outcome: 'retry' as const,
-                          reason:
-                            error instanceof LlmQuotaError
-                              ? 'llm-quota-exhausted'
-                              : 'triage-unavailable',
+                          reason: providerHold(error) ?? 'triage-unavailable',
                         },
                       ],
                 );
@@ -347,13 +351,14 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
         ctx.signal.throwIfAborted();
         trace.proposalId = null;
         // A shared quota failure is not a failed attempt by this merchant.
-        if (error instanceof LlmQuotaError) {
+        const hold = providerHold(error);
+        if (hold) {
           if (row.id !== null && !ctx.dryRun)
             await ctx.db.insert(signalResults).values({
               ...trace,
               signalId: row.id,
               outcome: 'retry',
-              reason: 'llm-quota-exhausted',
+              reason: hold,
             });
           throw error;
         }

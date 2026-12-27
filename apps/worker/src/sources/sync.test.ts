@@ -25,6 +25,7 @@ import { readBlocks } from '../evidence-blocks.ts';
 import { extractCandidate, offerKeyFor } from '../extract.ts';
 import { parseSignalRow } from '../import-signals.ts';
 import { type Llm, LlmQuotaError } from '../llm.ts';
+import { ModelBudgetError } from '../model-budget.ts';
 import { pruneSnapshots } from '../prune.ts';
 import { recheck } from '../recheck.ts';
 import { refreshBundles } from '../refresh-bundles.ts';
@@ -646,6 +647,16 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         await expect(
           syncSource({ ...runner, triageLlm: llm, extractLlm: exhausted }, source, catalog),
         ).rejects.toThrow(LlmQuotaError);
+        const budgetBlocked: Llm = {
+          json: async () => {
+            throw new ModelBudgetError('budget exceeded');
+          },
+        };
+        for (const stage of ['triageLlm', 'extractLlm', 'reviewLlm']) {
+          await expect(
+            syncSource({ ...runner, triageLlm: llm, [stage]: budgetBlocked }, source, catalog),
+          ).rejects.toThrow(ModelBudgetError);
+        }
         const [preserved] = await tx.select().from(rawSignals).where(eq(rawSignals.id, lead.id));
         expect(preserved).toMatchObject({ attempts: 2, processedAt: null });
         await syncSource(
@@ -687,6 +698,9 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
             reason: 'llm-quota-exhausted',
             snapshotId: expect.any(Number),
           },
+          { stage: 'triage', outcome: 'retry', reason: 'llm-budget-blocked' },
+          { stage: 'extract', outcome: 'retry', reason: 'llm-budget-blocked' },
+          { stage: 'review', outcome: 'retry', reason: 'llm-budget-blocked' },
           { outcome: 'proposal' },
         ]);
         const id = checks.at(-1)?.proposalId;

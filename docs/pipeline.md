@@ -28,6 +28,7 @@
 | `import-signals`         | 导入 JSONL（`--file <path>`、`--dry-run`），`sync-fast` 需设置 `SOURCE_AGENT_COLLECTED_ENABLED=true`                         |
 | `review-agent-proposals` | 按 [V1 结构化提案协议](agent-proposals.md) 独立抓取、核验并审校，输出逐条 JSONL 反馈；默认且始终只读，无入库、发布或队列更新 |
 | `prune`                  | 清理超过 30 天的历史正文，保留每个 URL 的最新快照与提案证据                                                                  |
+| `model-spend`            | 查看本机 OpenAI 日、月预算及按任务、模型、正式或试跑分开的费用，不调用模型                                                   |
 | `preview-updates`        | 只读扫描同一报价的多份待审更新，区分整稿等价、仅字段相同、互斥数值与过期候选；不写运行记录                                   |
 | `close-stale`            | 仅按指定 ID 关闭明确过期或已被相同新告警覆盖的提案，必须先试跑，不在定时任务中执行                                           |
 | `digest`                 | 记录过去 24 小时运营指标，通过可选的 `NOTIFY_WEBHOOK_URL` 发送待审原因和任务异常                                             |
@@ -81,7 +82,7 @@ Agent 的两页取证见 [采集指南](collection.md#导入与复核)。保留�
 - 先执行 `pnpm worker close-stale --dry-run`，人工核对输出 ID。仅处理有明确报价截止时间且已过期至少 24 小时的新增和告警、当前报价与提案均明确过期至少 24 小时且与当前记录逐字段一致的更新（核对变更前后值及未修改字段），以及已有同一报价、来源、原因和证据的更新待审告警所覆盖的旧告警。更新即使要改日期，也要分别核验现有和拟议的日期、精确时刻，所有已提供的截止依据都须过期。提前结束观测不能代替截止日。保留有审核备注、拟自动通过、日期不明、仍可能有效或原稿冲突的提案。复查时相同未决告警不再按日重复提交。同一报价和商家页的待核实结束提醒按原因合并，独立的明确结束证据仍走更新提案。
 - 授权后，单次使用 `AUTO_REJECT_ENABLED=true pnpm worker close-stale --ids 12,13`（替换为实际 ID，每批最多 50 条）。仅本次命令打开拒绝开关，不改常驻配置。锁定提案并复核当前报价，再经 `rejectProposal` 留痕关闭，原拟判存于 `shadowDecision.previousDecision`。不删记录、不改变公开报价。
 - `pnpm worker digest --dry-run` 只读查看滚动 24 小时指标。每日任务在运行记录中保留新增提案数、当期通过的新增报价数、已审新增数（排除过期维护）、通过率、通过中自动发布占比、当前待审总数、等待超过一天和重试耗尽的线索数、各类处理尝试数。摘要中的 `backlogExhausted` 是存量，只有本轮同步新耗尽重试的 `exhausted` 计入该次同步失败。单源局部失败也会标记运行失败，其他来源继续执行。没有分母不显示比例。不是同批线索转化率。
-- 各任务按模型记录输入、缓存、输出、推理 Token 和估算美元费用。按 [OpenAI 标准短上下文价格](https://developers.openai.com/api/docs/pricing/) 估算，推理包含在输出内。不支持的模型或层级、缺少明细的旧调用计入 `unpricedCalls`；此时估算仅覆盖已计价调用，不是账单。仅在全部可计价且有新增发布时给出 24 小时总模型费用除以新增发布量（含复查和翻译开销）。试跑也会消耗模型额度，不写入统计。
+- 各任务按模型记录输入、缓存、输出、推理 Token 和估算美元费用。按 [OpenAI 标准短上下文价格](https://developers.openai.com/api/docs/pricing/) 估算，推理包含在输出内。不支持的模型或层级、缺少明细的旧调用计入 `unpricedCalls`；此时估算仅覆盖已计价调用，不是账单。仅在全部可计价且有新增发布时给出 24 小时总模型费用除以新增发布量（含复查和翻译开销）。试跑和评测只计入独立的 OpenAI 费用台账，不写入业务库的运行统计。
 
 ### 报价补证与复查
 
@@ -119,16 +120,24 @@ xCloud 的 Premium NVMe 6 GB 方案同样先用 `refresh-deadlines --ids 12 --dr
 
 ## 模型配置与评测
 
-Worker 使用兼容 OpenAI 的 Chat Completions。只在 `api.openai.com` 上发送 `max_completion_tokens` 和任务指定的 `reasoning_effort`。任务明确指定的档位优先于 `*_EXTRA_BODY` 的默认档位。非 OpenAI 接口继续使用服务商的参数。运行统计按模型与档位计数，试跑也会计费。
+Worker 使用 Chat Completions。请求发往 `api.openai.com` 时按下面的分工选择模型，即使旧部署的 `REVIEW_MODEL` 仍写着 Astra，也会使用 Sol。其他兼容接口继续使用各自的模型和参数，不纳入 OpenAI 费用台账。
 
-| 任务               | 建议配置                     | 推理档位与回退                                                                                                                                                      |
-| ------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 批量初筛           | `TRIAGE_MODEL=gpt-6-luna`    | low，复用 `LLM_BASE_URL` 和 `LLM_API_KEY`。未设置时沿用抽取模型，独立初筛模型不可用时回退一次。                                                                     |
-| 抽取、复查         | `LLM_MODEL=gpt-6.1-terra`    | medium。每条最多追加一次 high。已有报价无有效引文时只补原文。双页因缺证跳过时，若商家页有与提交原文一致、含产品名和百分比的促销行，重新核对该行，结果仍须人工确认。 |
-| 负例复核、独立审校 | `REVIEW_MODEL=gpt-6.3-astra` | medium。Agent 或 GitHub 投稿有明确优惠信号却被初筛排除，或已识别优惠但未选到商家页时，独立复核一次。明确不安全的输入不升级。                                        |
-| 英文翻译           | `TRANSLATE_MODEL=gpt-6-luna` | 初译 low，重写与翻译审校 medium。                                                                                                                                   |
+| 任务                         | OpenAI 模型     | 执行方式                                                                                 |
+| ---------------------------- | --------------- | ---------------------------------------------------------------------------------------- |
+| 初筛、英文翻译               | `gpt-6-luna`    | 批量初筛与初译 low，重写及可选翻译审校 medium                                            |
+| 抽取、存量复查、初筛负例复核 | `gpt-6.1-terra` | medium，缺少有效引文时按已有规则定向补证。普通初筛故障可回退一次，额度或预算不足时不回退 |
+| 独立审校                     | `gpt-6.2-sol`   | medium，输出拟判。未通过验收前不执行模型建议的自动批准或拒绝                             |
 
-`REVIEW_*` 和 `TRANSLATE_*` 各自需要完整的 `BASE_URL`、`API_KEY`、`MODEL` 三项，缺失时审校回退到翻译配置，翻译回退到抽取配置。上线前确认实际审校与抽取模型独立。不要把密钥放进 JSONL 或提交到 Git。
+`REVIEW_*` 和 `TRANSLATE_*` 各自需要完整的 `BASE_URL`、`API_KEY`、`MODEL` 三项，否则沿用翻译、抽取配置的连接和密钥。首次切换请保持 `SOL_REVIEW_VALIDATED=false`，检查 `triage-eval`、`audit-eval --sample 15` 和小批量 `--dry-run`。核对有商家凭证的有效报价、错价、错档、过期、首期与续费、误拒等样本。全转人工或没有负样本不足以评估错单率。确认实际效果后才设置 `SOL_REVIEW_VALIDATED=true`，自动执行仍分别受原有三个灰度开关约束。明确按 ID 执行的规则维护如 `close-stale` 不依赖模型。
+
+### OpenAI 费用与暂停
+
+- 默认每个 UTC 自然日 1 美元、自然月 25 美元，分别用 `LLM_DAILY_BUDGET_USD` 和 `LLM_MONTHLY_BUDGET_USD` 调整。任一设为 0 即暂停付费请求。预算按当前 Worker 共享目录统计，从启用时开始累计，不回填旧账单。多机或其他应用使用相同密钥的开销不在其中。
+- 生产任务和试跑共用总预算。OpenAI 试跑、评测和 V1 审校须单独设置 `OPENAI_EVAL_API_KEY`，不得复用生产密钥。没有配置时，遇到需要调用模型的步骤会暂停。纯本地检查不需要密钥。
+- 每个请求在发送前按序列化字节数加余量和最大输出 Token 预留费用，余额不足可能在触及限额前暂停。并发任务、重试及修复 JSON 的请求都各自检查。明确拒绝的 HTTP 请求释放预留。超时、崩溃或用量不明时保留预留，避免把未知费用当成零。
+- 按 [OpenAI 标准短上下文费率](https://developers.openai.com/api/docs/pricing/) 分别计算普通输入、缓存读取、30 分钟缓存写入和输出。推理 Token 已含在输出内。限文本请求，OpenAI 的 `*_EXTRA_BODY` 仅支持 `reasoning_effort` 和默认 `service_tier`。本地估算不能替代服务商账单。每日摘要中达到日或月预算 80% 时提示，并报告预留和试跑费用。
+- 服务器运行 `docker compose exec -T worker node apps/worker/src/main.ts model-spend`，本地运行 `pnpm worker model-spend`。查看 `dayUSD`、`monthUSD`（均含预留）、`previewMonthUSD` 和 `reservedMonthUSD`，后两项已包含在月总额内。`llm-budget-blocked` 表示请求因预算或试跑权限暂停，保留线索及其剩余次数。修复配置或预算恢复后下次调度会重试。
+- 计量使用 Node 内置 SQLite，按请求只保存时间、任务、模型、试跑标记、状态、Token 和费用，不保存密钥或原文。Compose 使用独立的 `llm-meter` 卷，本地默认 `.data/llm`。生产手动命令要使用同一个卷，不能在隔离容器中绕过限额。重建容器时保留该卷。目录不可写时停止发起付费请求。
 
 `triage-eval` 按原核验日和线索 ID 倒序取样，只统计可唯一关联的人工结论与历史 Agent 原文。看 `approvedFirst`、`approvedFinal`、`edited` 和 `rejectedRouted`。能选出入口并不保证商家有效，人工拒绝也不一定说明线索无效。没有形成提案的线索须从回执单独抽查。再用 `audit-eval` 检查自动审批风险，分母为零时禁止据此放量。样本、模型表现与局限见 [过滤评测](filter-eval.md)。
 

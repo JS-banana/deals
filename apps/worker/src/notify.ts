@@ -15,6 +15,8 @@ import {
   webhookSubscriptions,
   withAdvisoryLock,
 } from '@deals/db';
+import { isOpenAi } from './llm.ts';
+import { budgetReport } from './model-budget.ts';
 import type { Job } from './runtime.ts';
 import { errorMessage } from './util.ts';
 
@@ -102,6 +104,20 @@ export const digest: Job = async (ctx) => {
   ctx.stats.unpricedCalls = unpriced;
   if (!unpriced && counts?.published)
     ctx.stats.estimatedUSDPerPublish = Number((usd / counts.published).toFixed(6));
+  const config = ctx.config;
+  const budget = [config.llm, config.translate, config.review].some((c) =>
+    isOpenAi(c.baseUrl ?? ''),
+  )
+    ? budgetReport(config.budget)
+    : null;
+  if (budget)
+    Object.assign(ctx.stats, {
+      budgetDayUSD: budget.dayUSD,
+      budgetMonthUSD: budget.monthUSD,
+      budgetPreviewMonthUSD: budget.previewMonthUSD,
+      budgetReservedMonthUSD: budget.reservedMonthUSD,
+      budgetWarning: Number(budget.warning),
+    });
   const url = process.env.NOTIFY_WEBHOOK_URL;
   if (!url) return;
   const [queue, failed] = await Promise.all([
@@ -119,6 +135,7 @@ export const digest: Job = async (ctx) => {
     ctx.db
       .select({
         job: pipelineRuns.job,
+        blocked: sql<boolean>`${pipelineRuns.stats} ? 'llmBudgetBlocked'`,
         quota: sql<boolean>`${pipelineRuns.stats} ? 'llmQuotaExhausted'`,
       })
       .from(pipelineRuns)
@@ -128,16 +145,29 @@ export const digest: Job = async (ctx) => {
       .orderBy(desc(pipelineRuns.startedAt))
       .limit(12),
   ]);
-  if (!queue.length && !failed.length && !backlog?.delayed && !backlog?.backlogExhausted) return;
+  if (
+    !budget?.warning &&
+    !queue.length &&
+    !failed.length &&
+    !backlog?.delayed &&
+    !backlog?.backlogExhausted
+  )
+    return;
+  const paused = !config.budget.daily || !config.budget.monthly;
   const message = [
     '好价清单 · 每日异常摘要',
+    budget &&
+      `OpenAI 预算${paused ? '已暂停' : budget.warning ? '已达 80%' : ''}（含预留，UTC）· 今日 $${budget.dayUSD.toFixed(3)}/$${config.budget.daily / 1e9} · 本月 $${budget.monthUSD.toFixed(3)}/$${config.budget.monthly / 1e9} · 其中试跑 $${budget.previewMonthUSD.toFixed(3)}`,
     backlog &&
       `线索等待 ${backlog.waiting} · 超过一天 ${backlog.delayed} · 耗尽重试 ${backlog.backlogExhausted}`,
     ...queue.map(
       (p) =>
         `#${p.id} ${(p.note || p.decision?.issues[0] || p.decision?.summary || p.reason).slice(0, 120)}`,
     ),
-    ...failed.map((r) => `任务异常 · ${r.job}${r.quota ? ' · 模型 API 额度已耗尽' : ''}`),
+    ...failed.map(
+      (r) =>
+        `任务异常 · ${r.job}${r.blocked ? ' · 预算保护或试跑权限受限' : r.quota ? ' · 模型 API 额度已耗尽' : ''}`,
+    ),
     ctx.config.siteUrl && new URL('/admin', ctx.config.siteUrl).href,
   ]
     .filter(Boolean)

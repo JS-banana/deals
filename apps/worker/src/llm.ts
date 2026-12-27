@@ -1,5 +1,8 @@
 import { z } from 'zod';
+import { type Meter, ModelBudgetError, recordUsage, reserve, type Usage } from './model-budget.ts';
 import { bump, createLimiter, errorMessage, type Stats, sleep } from './util.ts';
+
+export { recordUsage };
 
 export interface LlmConfig {
   baseUrl: string | undefined;
@@ -103,69 +106,22 @@ function decodeJson(content: string): unknown {
   return JSON.parse(body);
 }
 
-interface Usage {
-  total_tokens?: number;
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  prompt_tokens_details?: { cached_tokens?: number };
-  completion_tokens_details?: { reasoning_tokens?: number };
-}
-
-// OpenAI Standard, USD per million tokens (input, cached input, output), 2026-12-22.
-// https://developers.openai.com/api/docs/pricing/ — reasoning is already included in completion.
-const rates = new Map<string, [number, number, number]>([
-  ['gpt-6.3-astra', [8, 0.4, 40]],
-  ['gpt-6.1-terra', [1, 0.05, 5]],
-  ['gpt-6-luna', [0.1, 0.01, 0.5]],
-]);
-
-export function recordUsage(
-  stats: Stats,
-  model: string,
-  usage: Usage | undefined,
-  standard: boolean,
-) {
-  bump(stats, 'llmCalls');
-  bump(stats, 'tokens', usage?.total_tokens ?? 0);
-  const prefix = `llm:${model}:`;
-  bump(stats, `${prefix}calls`);
-  const input = usage?.prompt_tokens,
-    output = usage?.completion_tokens;
-  const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
-  if (
-    input === undefined ||
-    output === undefined ||
-    cached > input ||
-    ![input, output, cached].every((n) => Number.isSafeInteger(n) && n >= 0)
-  ) {
-    bump(stats, 'unpricedCalls');
-    return;
-  }
-  bump(stats, `${prefix}input`, input);
-  bump(stats, `${prefix}cached`, cached);
-  bump(stats, `${prefix}output`, output);
-  bump(stats, `${prefix}reasoning`, usage?.completion_tokens_details?.reasoning_tokens ?? 0);
-  const rate = rates.get(model);
-  if (!standard || !rate || input > 272000) {
-    bump(stats, 'unpricedCalls');
-    return;
-  }
-  const dollars = ((input - cached) * rate[0] + cached * rate[1] + output * rate[2]) / 1_000_000;
-  const key = `${prefix}estimatedUSD`;
-  stats[key] = Number(((stats[key] ?? 0) + dollars).toFixed(8));
-}
-
 export function createLlm(
   config: LlmConfig,
   stats: Stats,
   signal: AbortSignal,
   concurrency = 2,
   exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [],
+  meter?: Meter,
 ): Llm {
   const limit = createLimiter(concurrency);
 
   async function attempt(messages: Message[], options: CallOptions): Promise<string> {
     const { baseUrl, apiKey, model } = config;
+    if (baseUrl && isOpenAi(baseUrl) && (!meter || new URL(baseUrl).protocol !== 'https:'))
+      throw new ModelBudgetError('OpenAI calls require HTTPS and an active budget meter');
+    if (meter?.dryRun && !apiKey)
+      throw new ModelBudgetError('Set a separate OPENAI_EVAL_API_KEY for paid previews');
     if (!baseUrl || !apiKey || !model)
       throw new Error('LLM_BASE_URL, LLM_API_KEY and LLM_MODEL must be set');
     const endpoint = baseUrl.replace(/\/+$/, '');
@@ -174,18 +130,44 @@ export function createLlm(
       bump(stats, 'llmQuotaSkipped');
       throw new LlmQuotaError();
     }
+    const body = requestBody({ ...config, baseUrl }, model, messages, options);
+    let settle: ReturnType<typeof reserve> | undefined;
+    if (meter) {
+      // Meter only the single text completion we requested. Do not allow an extra body
+      // to select another model, tier, tools or retention period outside its estimate.
+      if (
+        Object.keys(config.extraBody).some(
+          (k) => k !== 'reasoning_effort' && k !== 'service_tier',
+        ) ||
+        (body.service_tier && body.service_tier !== 'default')
+      )
+        throw new ModelBudgetError('Unsupported OpenAI request overrides for metered calls');
+      body.service_tier = 'default';
+      try {
+        settle = reserve(
+          meter,
+          model,
+          Buffer.byteLength(JSON.stringify(body)),
+          options.maxTokens ?? MAX_OUTPUT_TOKENS,
+        );
+      } catch (error) {
+        if (error instanceof ModelBudgetError) throw error;
+        throw new ModelBudgetError('OpenAI budget ledger unavailable');
+      }
+    }
     let response: Response;
     try {
       response = await fetch(`${endpoint}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(requestBody({ ...config, baseUrl }, model, messages, options)),
+        body: JSON.stringify(body),
         signal: AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs ?? TIMEOUT_MS)]),
       });
     } catch (error) {
       if (signal.aborted) throw error;
       throw new RetryableError(`LLM network error: ${errorMessage(error)}`);
     }
+    if (!response.ok) settle?.('rejected');
     if (response.status === 429) {
       const body = (await response.json().catch(() => null)) as {
         error?: { type?: string; code?: string };
@@ -219,12 +201,13 @@ export function createLlm(
     };
     if (isOpenAi(baseUrl) && options.reasoningEffort)
       bump(stats, `effort:${model}:${options.reasoningEffort}`);
-    recordUsage(
+    const cost = recordUsage(
       stats,
       model,
       data.usage,
       isOpenAi(baseUrl) && (!data.service_tier || data.service_tier === 'default'),
     );
+    if (cost) settle?.(cost);
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') {
       bump(stats, 'truncated');
@@ -244,6 +227,7 @@ export function createLlm(
         try {
           return await attempt(messages, options);
         } catch (error) {
+          if (error instanceof ModelBudgetError) bump(stats, 'llmBudgetBlocked');
           if (!(error instanceof RetryableError) || n >= MAX_ATTEMPTS || signal.aborted)
             throw error;
           const backoff = error.retryAfterMs ?? 1000 * 2 ** (n - 1) + Math.random() * 500;

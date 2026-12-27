@@ -10,6 +10,7 @@ import { eq, pageSnapshots } from '@deals/db';
 import { z } from 'zod';
 import { endNotice } from './agent-evidence.ts';
 import { zodParse } from './llm.ts';
+import { ModelBudgetError } from './model-budget.ts';
 import { AUDIT_SYSTEM, auditUser } from './prompts.ts';
 import { type Config, type Ctx, today } from './runtime.ts';
 import { errorMessage } from './util.ts';
@@ -81,6 +82,7 @@ export async function auditProposal(
     });
   } catch (error) {
     ctx.signal.throwIfAborted();
+    if (error instanceof ModelBudgetError) throw error;
     ctx.log(`audit failed: ${errorMessage(error)}`);
     return null;
   }
@@ -212,6 +214,7 @@ export function shouldExecute(
   decision: ShadowDecision,
   policy: Config['auto'],
 ) {
+  if (policy.shadowOnly) return false;
   return decision.action === 'auto_approve'
     ? policy[kind]
     : decision.action === 'auto_reject' && policy.reject;
