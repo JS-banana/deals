@@ -23,6 +23,7 @@
 
 ## 核心工程红线
 
+- **禁止直接推送到 `main`**。所有变更（包括紧急修复和文档更新）都必须在独立分支上提交并推送，再通过 Pull Request（PR）合入 `main`。
 - **保留提案审计留痕**：Worker 任何自动发布或自动拒绝都必须经过 `proposals` 表与 `approveProposal` / `rejectProposal` 事务，禁止绕过提案直接改写 `deals` 表。
 - **灰度开关与单源隔离**：新增、更新、拒绝分别由 `AUTO_APPROVE_CREATE`、`AUTO_APPROVE_UPDATE`、`AUTO_REJECT_ENABLED` 控制，默认全关并持续记录影子拟判，上线前须运行 `pnpm worker audit-eval --sample 15` 与 `--dry-run` 验证；每个外部数据源适配器独立开关与独立游标，缺密钥自动跳过、单源失败不得阻断其他源。
 - **确定性规则优先于模型自评**：自动发布为 `verified: true` 须逐字段核对商家原文及对应引文，普通社区来源缺少商家证据时转人工。精选 GitHub 清单的新增提案可用逐字上游引文补充商家未写明的事实，商业字段须通过确定性检查且商家页不得与报价冲突或声明优惠已结束，此类发布标为 `verified: false`。商家页与社区文本一律作为不可信数据处理，严禁触发内网 SSRF 或 Prompt Injection。
