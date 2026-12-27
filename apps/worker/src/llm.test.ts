@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { shouldExecute } from './audit.ts';
 import { createLlm, isOpenAi, LlmQuotaError, recordUsage, requestBody } from './llm.ts';
+import { forEvaluation, loadConfig, type Runtime, runJob } from './runtime.ts';
+import { triage } from './triage.ts';
 
 const messages = [{ role: 'user' as const, content: 'hi' }];
 
@@ -141,5 +144,111 @@ describe('requestBody (provider param mapping)', () => {
       temperature: 0.3,
       max_tokens: 100,
     });
+  });
+});
+
+describe('model configuration and previews', () => {
+  const env = {
+    LLM_BASE_URL: 'https://api.openai.com/v1',
+    LLM_API_KEY: 'live',
+    LLM_MODEL: 'extract-custom',
+    TRIAGE_MODEL: 'triage-custom',
+    TRANSLATE_MODEL: 'translate-custom',
+    REVIEW_MODEL: 'review-custom',
+    LLM_EXTRA_BODY: '{"model":"stale-override"}',
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['', 'live'],
+    ['preview', 'preview'],
+  ])('honours all four model names with optional evaluation key %s', async (key, expectedKey) => {
+    const config = loadConfig({ ...env, OPENAI_EVAL_API_KEY: key });
+    const calls: Array<[string, string | null]> = [];
+    vi.stubGlobal('fetch', async (_url: string, opts: RequestInit) => {
+      calls.push([
+        JSON.parse(String(opts.body)).model,
+        new Headers(opts.headers).get('authorization'),
+      ]);
+      return Response.json({
+        usage: { total_tokens: 12, prompt_tokens: 10, completion_tokens: 2 },
+        choices: [{ message: { content: '{"results":[]}' } }],
+      });
+    });
+    const rt = { config, signal: new AbortController().signal } as Runtime;
+    const request = { system: 'mock', user: 'test', parse: (x: unknown) => x };
+    const result = await runJob(rt, 'fixture', { dryRun: true }, async (ctx) => {
+      await triage(ctx, []);
+      await triage(ctx, [], true);
+      await ctx.extractLlm.json(request);
+      await ctx.reviewLlm.json(request);
+      await ctx.translateLlm.json(request);
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      stats: { llmCalls: 5, unpricedCalls: 5, tokens: 60 },
+    });
+    expect(calls).toEqual(
+      [
+        'triage-custom',
+        'extract-custom',
+        'extract-custom',
+        'review-custom',
+        'translate-custom',
+      ].map((m) => [m, `Bearer ${expectedKey}`]),
+    );
+    expect(config.llm.apiKey).toBe('live');
+  });
+
+  it('keeps provider credentials paired and never routes an OpenAI evaluation key to another host', () => {
+    const other = {
+      ...env,
+      TRANSLATE_BASE_URL: 'https://provider.invalid/v1',
+      TRANSLATE_API_KEY: 'other',
+    };
+    const cfg = loadConfig(other);
+    expect(cfg.translate).toMatchObject({
+      model: 'translate-custom',
+      apiKey: 'other',
+      baseUrl: other.TRANSLATE_BASE_URL,
+    });
+    expect(forEvaluation(cfg.translate, 'preview')).toBe(cfg.translate);
+    expect(cfg.review).toMatchObject({
+      model: 'review-custom',
+      apiKey: 'live',
+      baseUrl: env.LLM_BASE_URL,
+    });
+    expect(loadConfig({ ...other, REVIEW_BASE_URL: 'https://partial.invalid' }).review).toEqual(
+      cfg.translate,
+    );
+    expect(loadConfig({ ...other, REVIEW_API_KEY: 'partial' }).review).toEqual(cfg.translate);
+  });
+
+  it('applies Sol validation only when that reviewer is selected', () => {
+    const decision = { action: 'auto_approve' as const, score: 100, summary: 'ok', issues: [] };
+    const active = { ...env, AUTO_APPROVE_CREATE: 'true' };
+    const sol = { ...active, REVIEW_MODEL: 'gpt-6.2-sol' };
+    expect(shouldExecute('create', decision, loadConfig(active).auto)).toBe(true);
+    expect(shouldExecute('create', decision, loadConfig(sol).auto)).toBe(false);
+    const validated = loadConfig({ ...sol, SOL_REVIEW_VALIDATED: 'true' }).auto;
+    expect(shouldExecute('create', decision, validated)).toBe(true);
+    expect(shouldExecute('update', decision, validated)).toBe(false);
+  });
+});
+
+it('counts each cache write once and leaves inconsistent token breakdowns unpriced', () => {
+  const stats = {};
+  const usage = {
+    prompt_tokens: 1000,
+    completion_tokens: 100,
+    prompt_tokens_details: { cached_tokens: 400, cache_write_tokens: 500 },
+    completion_tokens_details: { reasoning_tokens: 60 },
+  };
+  recordUsage(stats, 'gpt-6.2-sol', usage, true);
+  recordUsage(stats, 'gpt-6.2-sol', { ...usage, prompt_tokens: 899 }, true);
+  expect(stats).toMatchObject({
+    'llm:gpt-6.2-sol:cacheWrite': 500,
+    'llm:gpt-6.2-sol:estimatedUSD': 0.00249,
+    unpricedCalls: 1,
   });
 });

@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import { logUsage, type Meter, recordUsage, type Usage } from './model-usage.ts';
 import { bump, createLimiter, errorMessage, type Stats, sleep } from './util.ts';
-
-export { recordUsage };
 
 export interface LlmConfig {
   baseUrl: string | undefined;
@@ -106,20 +103,77 @@ function decodeJson(content: string): unknown {
   return JSON.parse(body);
 }
 
+interface Usage {
+  total_tokens?: number;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+}
+
+// Standard USD per million tokens: ordinary input, cache reads, 30m writes, output.
+// Pricing metadata never selects or restricts the requested model.
+const rates = new Map<string, [number, number, number, number]>([
+  ['gpt-6.3-astra', [8, 0.4, 10, 40]],
+  ['gpt-6.2-sol', [2, 0.1, 2.5, 10]],
+  ['gpt-6.1-terra', [1, 0.05, 1.25, 5]],
+  ['gpt-6-luna', [0.1, 0.01, 0.125, 0.5]],
+]);
+
+export function recordUsage(
+  stats: Stats,
+  model: string,
+  usage: Usage | undefined,
+  standard: boolean,
+) {
+  bump(stats, 'llmCalls');
+  bump(stats, 'tokens', usage?.total_tokens ?? 0);
+  const prefix = `llm:${model}:`;
+  bump(stats, `${prefix}calls`);
+  const input = usage?.prompt_tokens,
+    output = usage?.completion_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  const written = usage?.prompt_tokens_details?.cache_write_tokens ?? 0;
+  if (
+    input === undefined ||
+    output === undefined ||
+    cached + written > input ||
+    ![input, output, cached, written].every((n) => Number.isSafeInteger(n) && n >= 0)
+  ) {
+    bump(stats, 'unpricedCalls');
+    return;
+  }
+  bump(stats, `${prefix}input`, input);
+  bump(stats, `${prefix}cached`, cached);
+  bump(stats, `${prefix}cacheWrite`, written);
+  bump(stats, `${prefix}output`, output);
+  bump(stats, `${prefix}reasoning`, usage?.completion_tokens_details?.reasoning_tokens ?? 0);
+  const rate = rates.get(model);
+  if (!standard || !rate || input > 272000) {
+    bump(stats, 'unpricedCalls');
+    return;
+  }
+  const dollars =
+    ((input - cached - written) * rate[0] +
+      cached * rate[1] +
+      written * rate[2] +
+      output * rate[3]) /
+    1_000_000;
+  const key = `${prefix}estimatedUSD`;
+  stats[key] = Number(((stats[key] ?? 0) + dollars).toFixed(9));
+}
+
 export function createLlm(
   config: LlmConfig,
   stats: Stats,
   signal: AbortSignal,
   concurrency = 2,
   exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [],
-  meter?: Meter,
 ): Llm {
   const limit = createLimiter(concurrency);
 
   async function attempt(messages: Message[], options: CallOptions): Promise<string> {
     const { baseUrl, apiKey, model } = config;
-    if (meter?.dryRun && !apiKey)
-      throw new Error('Set a separate OPENAI_EVAL_API_KEY for paid previews');
     if (!baseUrl || !apiKey || !model)
       throw new Error('LLM_BASE_URL, LLM_API_KEY and LLM_MODEL must be set');
     const endpoint = baseUrl.replace(/\/+$/, '');
@@ -173,13 +227,12 @@ export function createLlm(
     };
     if (isOpenAi(baseUrl) && options.reasoningEffort)
       bump(stats, `effort:${model}:${options.reasoningEffort}`);
-    const cost = recordUsage(
+    recordUsage(
       stats,
       model,
       data.usage,
       isOpenAi(baseUrl) && (!data.service_tier || data.service_tier === 'default'),
     );
-    if (meter) logUsage(meter, stats, model, cost);
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') {
       bump(stats, 'truncated');

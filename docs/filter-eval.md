@@ -4,7 +4,7 @@
 
 ## 结论与选型
 
-当时评测采用 Luna low 批量初筛、Terra medium 抽取及复查、Astra medium 独立审校。现行 OpenAI 配置改用 Sol 审校，下列历史结果不能用于证明 Sol 的准确性。没有找到有效引文时，允许 Terra high 单独查一次引文。翻译留在 Luna，本次没有重测英文质量。设置方式见[模型配置与评测](pipeline.md#模型配置与评测)。
+当时评测采用 Luna low 批量初筛、Terra medium 抽取及复查、Astra medium 独立审校。当前示例推荐 Sol 审校，下列历史结果不能用于证明 Sol 的准确性。没有找到有效引文时，允许 Terra high 单独查一次引文。翻译留在 Luna，本次没有重测英文质量。设置方式见[模型配置与评测](pipeline.md#模型配置与评测)。
 
 ## 初筛能否保住好线索
 

@@ -7,7 +7,6 @@ import { closeStale } from './close-stale.ts';
 import { importSignals } from './import-signals.ts';
 import { indexNow } from './indexnow.ts';
 import { logos } from './logos.ts';
-import { usageDir, usageReport } from './model-usage.ts';
 import { digest, notifyOffers } from './notify.ts';
 import { previewUpdates } from './preview-updates.ts';
 import { prune } from './prune.ts';
@@ -47,7 +46,6 @@ const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|tria
   close-stale --dry-run | close-stale --ids 12,13
   revise-pending --ids 12,13 [--dry-run]
   refresh-renewals --ids 12,13 [--dry-run]
-  model-spend (OpenAI usage, no model requests)
   preview-updates (always read-only; grouped equivalents, conflicting scalars, expiry candidates, unknowns)
   refresh-deadlines --ids 12,13 [--dry-run]
   refresh-bundles --ids 12,13 [--dry-run]
@@ -195,9 +193,7 @@ try {
   // The evaluation only reports; it never records a run or writes fields.
   if (name === 'translate-eval' || name === 'audit-eval' || name === 'triage-eval')
     options.dryRun = true;
-  if (name === 'model-spend') {
-    console.log(JSON.stringify(usageReport(usageDir(process.env))));
-  } else if (name === 'inspect-agent-evidence' && options.file) {
+  if (name === 'inspect-agent-evidence' && options.file) {
     const report = await runEvidencePreflight(options.file, controller.signal);
     console.log(JSON.stringify(report));
     if (report.fetchOutcome !== 'complete') exitCode = 1;
