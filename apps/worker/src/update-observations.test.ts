@@ -231,6 +231,40 @@ describe.skipIf(!connection)('recheck observation ledger with PostgreSQL', () =>
       await db.$client.end();
     }
   });
+  it('accepts a compact no-change response without translating or auditing it', async () => {
+    const unexpected = vi.fn(async () => {
+      throw new Error('unexpected downstream call');
+    });
+    const ctx: Ctx = {
+      job: 'recheck',
+      db,
+      dryRun: true,
+      stats: {},
+      config: loadConfig({}),
+      log: () => {},
+      signal: new AbortController().signal,
+      fetcher: {
+        raw: unexpected,
+        page: async () => ({
+          url,
+          status: 200,
+          title: 'page',
+          text: quote,
+          error: null,
+          hash: 'fresh',
+          icons: [],
+        }),
+      },
+      extractLlm: {
+        json: async (request) => request.parse({ offerStillValid: true, deal: {}, evidence: [] }),
+      },
+      translateLlm: { json: unexpected },
+      reviewLlm: { json: unexpected },
+    };
+    await checkDeal(ctx, view, true, await listEvents(db));
+    expect(ctx.stats).toMatchObject({ changed: 1, noOfferChange: 1, observations: 1 });
+    expect(unexpected).not.toHaveBeenCalled();
+  });
   it('preserves the original transition idempotency key for automatic rejection', async () => {
     const pageText = `20% off\n${quote}`;
     const [snap] = await db

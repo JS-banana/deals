@@ -212,6 +212,7 @@ export function shouldExecute(
   decision: ShadowDecision,
   policy: Config['auto'],
 ) {
+  if (policy.shadowOnly) return false;
   return decision.action === 'auto_approve'
     ? policy[kind]
     : decision.action === 'auto_reject' && policy.reject;

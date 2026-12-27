@@ -263,6 +263,11 @@ export async function checkDeal(
     ),
     parse: zodParse(recheckSchema),
   });
+  const delta = mergeVolatile(before, result.deal);
+  if (result.offerStillValid && !delta.changes.length) {
+    bump(stats, 'noOfferChange');
+    return observe(before.priceAmount, codePresent);
+  }
   const { kept, dropped } = verifyEvidence(result.evidence, [{ url: page.url, text: page.text }]);
 
   const notes: string[] = [];
@@ -333,8 +338,8 @@ export async function checkDeal(
 
   // Changed values the page does not literally contain are dropped, then the rest is re-merged.
   const accepted = Object.fromEntries(
-    mergeVolatile(before, result.deal)
-      .changes.filter((change) => {
+    delta.changes
+      .filter((change) => {
         if (change.before === null && NO_NEW_AMOUNTS.has(change.field)) {
           // Change detection, not first extraction: the model has misread "from $X" prices.
           ctx.log(

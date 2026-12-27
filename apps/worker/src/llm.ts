@@ -72,11 +72,11 @@ export function requestBody(
     ? { max_completion_tokens: maxTokens }
     : { max_tokens: maxTokens, temperature: options.temperature ?? 0.1 };
   return {
-    model,
     messages,
     response_format: { type: 'json_object' },
     ...provider,
     ...config.extraBody,
+    model,
     ...(openai && options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
   };
 }
@@ -107,16 +107,17 @@ interface Usage {
   total_tokens?: number;
   prompt_tokens?: number;
   completion_tokens?: number;
-  prompt_tokens_details?: { cached_tokens?: number };
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   completion_tokens_details?: { reasoning_tokens?: number };
 }
 
-// OpenAI Standard, USD per million tokens (input, cached input, output), 2026-12-22.
-// https://developers.openai.com/api/docs/pricing/ — reasoning is already included in completion.
-const rates = new Map<string, [number, number, number]>([
-  ['gpt-6.3-astra', [8, 0.4, 40]],
-  ['gpt-6.1-terra', [1, 0.05, 5]],
-  ['gpt-6-luna', [0.1, 0.01, 0.5]],
+// Standard USD per million tokens: ordinary input, cache reads, 30m writes, output.
+// Pricing metadata never selects or restricts the requested model.
+const rates = new Map<string, [number, number, number, number]>([
+  ['gpt-6.3-astra', [8, 0.4, 10, 40]],
+  ['gpt-6.2-sol', [2, 0.1, 2.5, 10]],
+  ['gpt-6.1-terra', [1, 0.05, 1.25, 5]],
+  ['gpt-6-luna', [0.1, 0.01, 0.125, 0.5]],
 ]);
 
 export function recordUsage(
@@ -132,17 +133,19 @@ export function recordUsage(
   const input = usage?.prompt_tokens,
     output = usage?.completion_tokens;
   const cached = usage?.prompt_tokens_details?.cached_tokens ?? 0;
+  const written = usage?.prompt_tokens_details?.cache_write_tokens ?? 0;
   if (
     input === undefined ||
     output === undefined ||
-    cached > input ||
-    ![input, output, cached].every((n) => Number.isSafeInteger(n) && n >= 0)
+    cached + written > input ||
+    ![input, output, cached, written].every((n) => Number.isSafeInteger(n) && n >= 0)
   ) {
     bump(stats, 'unpricedCalls');
     return;
   }
   bump(stats, `${prefix}input`, input);
   bump(stats, `${prefix}cached`, cached);
+  bump(stats, `${prefix}cacheWrite`, written);
   bump(stats, `${prefix}output`, output);
   bump(stats, `${prefix}reasoning`, usage?.completion_tokens_details?.reasoning_tokens ?? 0);
   const rate = rates.get(model);
@@ -150,9 +153,14 @@ export function recordUsage(
     bump(stats, 'unpricedCalls');
     return;
   }
-  const dollars = ((input - cached) * rate[0] + cached * rate[1] + output * rate[2]) / 1_000_000;
+  const dollars =
+    ((input - cached - written) * rate[0] +
+      cached * rate[1] +
+      written * rate[2] +
+      output * rate[3]) /
+    1_000_000;
   const key = `${prefix}estimatedUSD`;
-  stats[key] = Number(((stats[key] ?? 0) + dollars).toFixed(8));
+  stats[key] = Number(((stats[key] ?? 0) + dollars).toFixed(9));
 }
 
 export function createLlm(

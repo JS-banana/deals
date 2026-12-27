@@ -131,6 +131,7 @@ export const digest: Job = async (ctx) => {
   if (!queue.length && !failed.length && !backlog?.delayed && !backlog?.backlogExhausted) return;
   const message = [
     '好价清单 · 每日异常摘要',
+    runs.length > 0 && `近 24 小时正式任务估算 $${usd.toFixed(3)} · 未计价 ${unpriced} 次`,
     backlog &&
       `线索等待 ${backlog.waiting} · 超过一天 ${backlog.delayed} · 耗尽重试 ${backlog.backlogExhausted}`,
     ...queue.map(

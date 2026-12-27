@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { extractCandidate } from '../extract.ts';
 import { LlmQuotaError } from '../llm.ts';
 import type { Ctx, Job } from '../runtime.ts';
-import { needsSecondLook, triage } from '../triage.ts';
+import { secondLooks, triage } from '../triage.ts';
 import {
   type Catalog,
   cleanMerchantUrl,
@@ -94,18 +94,6 @@ async function examine(
   trace: SignalTrace,
 ) {
   const agent = source.id === 'agent-collected';
-  // Only escalate plausible false negatives. A retry is still an untrusted lead.
-  if ((agent || source.type === 'github_issue') && needsSecondLook(signal, decision)) {
-    trace.details.triageReason = decision.isDeal ? 'no-merchant-url' : (decision.reason ?? 'other');
-    const [review] = await triage(ctx, [signal], true);
-    if (!review) throw new Error('missing second-look classification');
-    decision = review;
-    bump(ctx.stats, 'secondLook');
-    if (decision.isDeal && decision.merchantUrl) {
-      trace.details.recovered = true;
-      bump(ctx.stats, 'recovered');
-    }
-  }
   if (!decision.isDeal) {
     ctx.log(`${source.id} #${signalId ?? 'preview'}: noise (${decision.reason ?? 'other'})`);
     trace.details.triageReason ??= decision.reason ?? 'other';
@@ -302,6 +290,10 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
               }
               throw error;
             });
+    const reviews =
+      source.id === 'agent-collected' || source.type === 'github_issue'
+        ? await secondLooks(ctx, batch, decisions)
+        : undefined;
     for (const [index, row] of rows.entries()) {
       ctx.signal.throwIfAborted();
       const trace: SignalTrace = {
@@ -317,7 +309,19 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
       try {
         const decision = decisions[index];
         if (!decision) throw new Error('missing triage result');
-        reason = await examine(ctx, row.signal, decision, catalog, source, row.id, trace);
+        const review = reviews?.get(index);
+        if (review) {
+          trace.details.triageReason = decision.isDeal
+            ? 'no-merchant-url'
+            : (decision.reason ?? 'other');
+          if (review instanceof Error) throw review;
+          bump(ctx.stats, 'secondLook');
+          if (review.isDeal && review.merchantUrl) {
+            trace.details.recovered = true;
+            bump(ctx.stats, 'recovered');
+          }
+        }
+        reason = await examine(ctx, row.signal, review ?? decision, catalog, source, row.id, trace);
         bump(ctx.stats, reason.split(':')[0] ?? reason);
         if (reason === 'proposals') outcome = 'proposal';
         else if (['duplicates', 'existing-offer', 'existing-proposal'].includes(reason))
@@ -346,21 +350,24 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
       } catch (error) {
         ctx.signal.throwIfAborted();
         trace.proposalId = null;
-        // A shared quota failure is not a failed attempt by this merchant.
-        if (error instanceof LlmQuotaError) {
+        if (!(error instanceof LlmQuotaError)) {
+          bump(ctx.stats, 'errors');
+          ctx.log(`${source.id} #${row.id ?? 'preview'}: ${errorMessage(error)}`);
+        }
+        // A provider outage in either triage pass must not consume a merchant retry.
+        if (error instanceof LlmQuotaError || reviews?.get(index) instanceof Error) {
           if (row.id !== null && !ctx.dryRun)
             await ctx.db.insert(signalResults).values({
               ...trace,
               signalId: row.id,
               outcome: 'retry',
-              reason: 'llm-quota-exhausted',
+              reason: error instanceof LlmQuotaError ? 'llm-quota-exhausted' : 'triage-unavailable',
             });
-          throw error;
+          if (error instanceof LlmQuotaError) throw error;
+          continue;
         }
         reason = 'processing-error';
         outcome = 'retry';
-        bump(ctx.stats, 'errors');
-        ctx.log(`${source.id} #${row.id ?? 'preview'}: ${errorMessage(error)}`);
       }
       if (outcome === 'retry' && row.attempts >= 2) outcome = 'failed';
       if (outcome === 'failed') bump(ctx.stats, 'exhausted');

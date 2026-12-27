@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isTrustedHost, offerKeyFor } from '../extract.ts';
 import { DEAL_SCOPE } from '../prompts.ts';
 import type { Ctx } from '../runtime.ts';
-import { triage } from '../triage.ts';
+import { secondLooks, triage } from '../triage.ts';
 import { parseReadme } from '../upstream.ts';
 import { missingMerchantEvidence } from '../verify.ts';
 import { hackerNews, reddit, redditConfigured, searchWeb, webSearch } from './community.ts';
@@ -454,4 +454,52 @@ it('reads maker issues without granting list trust or ingesting PRs and engineer
       sourceUrl: 'https://github.com/JS-banana/deals/issues/35',
     },
   ]);
+});
+
+it('batches only plausible misses and validates URLs against each original signal', async () => {
+  const signals = Array.from({ length: 7 }, (_, id) => ({
+    signalKey: String(id),
+    sourceType: 'user_tip' as const,
+    sourceName: 'fixture',
+    sourceUrl: 'https://example.com',
+    title: 'Sale 30% off',
+    rawText: '',
+    publishedAt: null,
+    candidateUrls: [`https://example.com/${id}`],
+  }));
+  const decisions = signals.map((_, id) => ({
+    id,
+    isDeal: false,
+    productName: '',
+    merchantUrl: null,
+    offerType: null,
+    reason: id === 2 ? ('unsafe' as const) : ('no-offer' as const),
+  }));
+  const calls: string[][] = [];
+  const ctx = {
+    signal: new AbortController().signal,
+    secondLookLlm: {
+      json: async (r: { user: string; parse: (x: unknown) => unknown }) => {
+        const batch = JSON.parse(r.user) as { id: number; candidateUrls: string[] }[];
+        calls.push(batch.map((s) => s.candidateUrls[0] ?? ''));
+        return r.parse({
+          results: batch
+            .map((s) => ({
+              id: s.id,
+              isDeal: true,
+              offerType: 'discount',
+              productName: 'Item',
+              merchantUrl: s.id === 1 ? batch[0]?.candidateUrls[0] : s.candidateUrls[0],
+            }))
+            .reverse(),
+        });
+      },
+    },
+  } as unknown as Ctx;
+  const results = await secondLooks(ctx, signals, decisions);
+  expect(calls.map((c) => c.length)).toEqual([4, 2]);
+  expect(results.has(2)).toBe(false);
+  expect(results.get(1)).toMatchObject({ merchantUrl: null });
+  expect(results.get(3)).toMatchObject({ id: 3, merchantUrl: 'https://example.com/3' });
+  expect(results.get(5)).toMatchObject({ id: 5, merchantUrl: 'https://example.com/5' });
 });

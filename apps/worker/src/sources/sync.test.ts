@@ -561,7 +561,26 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         };
         const catalog = await loadCatalog(testCtx);
         catalog.events = catalog.events.filter((e) => e.slug === prefix);
-        for (let i = 0; i < 4; i++) await syncSource(testCtx, source, catalog);
+        // A failed follow-up batch leaves only its own leads queued. Successful
+        // first-pass decisions still reach their normal fetch/review paths.
+        await syncSource(
+          {
+            ...testCtx,
+            secondLookLlm: {
+              json: async () => {
+                throw new Error('offline');
+              },
+            },
+          },
+          source,
+          catalog,
+        );
+        const [held] = await tx
+          .select()
+          .from(rawSignals)
+          .where(sql`source_id=${source.id} and signal->>'title'='coupon'`);
+        expect(held).toMatchObject({ attempts: 0, processedAt: null });
+        for (let i = 1; i < 4; i++) await syncSource(testCtx, source, catalog);
         const results = await tx.select().from(signalResults).orderBy(signalResults.id);
         const rows = await tx.select().from(rawSignals).where(eq(rawSignals.sourceId, source.id));
         const outcomes = (title: string) =>
@@ -574,6 +593,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           { outcome: 'excluded', reason: 'unsafe', snapshotId: null },
         ]);
         expect(outcomes('coupon')).toMatchObject([
+          { stage: 'triage', outcome: 'retry', reason: 'triage-unavailable' },
           {
             stage: 'review',
             outcome: 'proposal',

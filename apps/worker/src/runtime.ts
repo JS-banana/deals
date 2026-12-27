@@ -1,7 +1,7 @@
 import { calendarDay } from '@deals/core';
 import { createDb, type Db, eq, pageSnapshots, pipelineRuns } from '@deals/db';
 import { createFetcher, type Fetcher, type Page } from './fetcher.ts';
-import { createLlm, type Llm, type LlmConfig, LlmQuotaError } from './llm.ts';
+import { createLlm, isOpenAi, type Llm, type LlmConfig, LlmQuotaError } from './llm.ts';
 import { errorMessage, type Stats } from './util.ts';
 
 export interface Config {
@@ -14,11 +14,12 @@ export interface Config {
   /** Extraction and recheck. */
   llm: LlmConfig;
   triageModel?: string;
-  /** Translation: TRANSLATE_* when all three are set, otherwise the same provider as `llm`. */
+  evalKey?: string;
   translate: LlmConfig;
   translateReview: boolean;
   review: LlmConfig;
   auto: {
+    shadowOnly?: boolean;
     create: boolean;
     update: boolean;
     reject: boolean;
@@ -43,31 +44,26 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(env.LLM_MODEL?.startsWith('gpt-6') ? { timeoutMs: 240000 } : {}),
     extraBody,
   };
-  // All three or nothing: never pair one provider's URL with another's key.
-  const own = Boolean(env.TRANSLATE_BASE_URL && env.TRANSLATE_API_KEY && env.TRANSLATE_MODEL);
-  const translate: LlmConfig = own
-    ? {
-        baseUrl: env.TRANSLATE_BASE_URL,
-        apiKey: env.TRANSLATE_API_KEY,
-        model: env.TRANSLATE_MODEL,
-        extraBody: env.TRANSLATE_EXTRA_BODY
-          ? JSON.parse(env.TRANSLATE_EXTRA_BODY)
-          : defaultExtraBody(env.TRANSLATE_BASE_URL),
-        timeoutMs: TRANSLATE_TIMEOUT_MS,
-      }
-    : { ...llm, timeoutMs: TRANSLATE_TIMEOUT_MS };
-  const review: LlmConfig =
-    env.REVIEW_BASE_URL && env.REVIEW_API_KEY && env.REVIEW_MODEL
-      ? {
-          baseUrl: env.REVIEW_BASE_URL,
-          apiKey: env.REVIEW_API_KEY,
-          model: env.REVIEW_MODEL,
-          extraBody: env.REVIEW_EXTRA_BODY
-            ? JSON.parse(env.REVIEW_EXTRA_BODY)
-            : defaultExtraBody(env.REVIEW_BASE_URL),
-          timeoutMs: TRANSLATE_TIMEOUT_MS,
-        }
-      : translate;
+  // A model alone reuses the primary connection. Never send a key to a partially
+  // configured provider; keep the original fallback chain in that case.
+  function role(prefix: 'TRANSLATE' | 'REVIEW', fallback: LlmConfig): LlmConfig {
+    const model = env[`${prefix}_MODEL`]?.trim();
+    const baseUrl = env[`${prefix}_BASE_URL`];
+    const apiKey = env[`${prefix}_API_KEY`];
+    if (!model || Boolean(baseUrl) !== Boolean(apiKey)) return fallback;
+    const extra = env[`${prefix}_EXTRA_BODY`];
+    const provider =
+      baseUrl && apiKey ? { baseUrl, apiKey, extraBody: defaultExtraBody(baseUrl) } : llm;
+    return {
+      ...provider,
+      model,
+      extraBody: extra ? JSON.parse(extra) : provider.extraBody,
+      timeoutMs: TRANSLATE_TIMEOUT_MS,
+    };
+  }
+  const translate = role('TRANSLATE', { ...llm, timeoutMs: TRANSLATE_TIMEOUT_MS });
+  const review = role('REVIEW', translate);
+  const evalKey = env.OPENAI_EVAL_API_KEY?.trim();
   const threshold = (key: string, fallback: number, min: number, max: number) => {
     const value = env[key]?.trim() ? Number(env[key]) : fallback;
     if (!Number.isFinite(value) || value < min || value > max)
@@ -76,8 +72,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   return {
     review,
+    ...(evalKey ? { evalKey } : {}),
     ...(env.TRIAGE_MODEL?.trim() ? { triageModel: env.TRIAGE_MODEL.trim() } : {}),
     auto: {
+      shadowOnly: review.model === 'gpt-6.2-sol' && env.SOL_REVIEW_VALIDATED !== 'true',
       create: env.AUTO_APPROVE_CREATE === 'true',
       update: env.AUTO_APPROVE_UPDATE === 'true',
       reject: env.AUTO_REJECT_ENABLED === 'true',
@@ -117,6 +115,7 @@ export interface Ctx extends JobOptions {
   stats: Stats;
   extractLlm: Llm;
   triageLlm?: Llm;
+  secondLookLlm?: Llm;
   translateLlm: Llm;
   reviewLlm: Llm;
   fetcher: Fetcher;
@@ -142,6 +141,10 @@ export function createRuntime(signal: AbortSignal): Runtime {
   return { db: createDb(config.databaseUrl), config, signal };
 }
 
+export function forEvaluation(config: LlmConfig, key?: string): LlmConfig {
+  return key && isOpenAi(config.baseUrl ?? '') ? { ...config, apiKey: key } : config;
+}
+
 /**
  * Run a job inside a `pipeline_runs` row. Never throws: a failure is recorded and returned so
  * callers (`daily`, `schedule`) can carry on with the next job. Dry runs are not recorded.
@@ -156,7 +159,14 @@ export async function runJob(
   // Share quota failures only within this run. The next scheduled job probes again.
   const exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [];
   const client = (config: LlmConfig, concurrency = 2) =>
-    createLlm(config, stats, rt.signal, concurrency, exhausted);
+    createLlm(
+      options.dryRun ? forEvaluation(config, rt.config.evalKey) : config,
+      stats,
+      rt.signal,
+      concurrency,
+      exhausted,
+    );
+  const extractLlm = client(rt.config.llm);
   const write = (message: string) => log(name, message);
   const ctx: Ctx = {
     ...options,
@@ -170,7 +180,8 @@ export async function runJob(
           triageLlm: client({ ...rt.config.llm, model: rt.config.triageModel }),
         }
       : {}),
-    extractLlm: client(rt.config.llm),
+    extractLlm,
+    ...(isOpenAi(rt.config.llm.baseUrl ?? '') ? { secondLookLlm: extractLlm } : {}),
     translateLlm: client(rt.config.translate, 3),
     reviewLlm: client(rt.config.review),
     fetcher: createFetcher(rt.signal),

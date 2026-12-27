@@ -24,7 +24,7 @@ import { locateBlocks } from './evidence-blocks.ts';
 import { offerKeyFor } from './extract.ts';
 import { createFetcher, type Fetcher } from './fetcher.ts';
 import { createLlm, type Llm } from './llm.ts';
-import type { Config, Runtime } from './runtime.ts';
+import { type Config, forEvaluation, type Runtime } from './runtime.ts';
 import { httpsLink } from './sources/types.ts';
 import { hostOf, isSharedHost, slugify } from './upstream.ts';
 import { bump, type Stats, sha256 } from './util.ts';
@@ -500,7 +500,7 @@ export async function runAgentProposals(rt: Runtime, file: string): Promise<bool
   const success = await reviewAgentBatch(
     {
       fetcher: createFetcher(rt.signal, 3, 1000, { httpsOnly: true }),
-      reviewLlm: createLlm(rt.config.review, stats, rt.signal, 1),
+      reviewLlm: createLlm(forEvaluation(rt.config.review, rt.config.evalKey), stats, rt.signal, 1),
       signal: rt.signal,
       policy: { ...rt.config.auto, create: false, update: false, reject: false },
       log: () => console.error('independent reviewer failed'),
