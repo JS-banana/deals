@@ -117,7 +117,10 @@ export const digest: Job = async (ctx) => {
       .orderBy(desc(proposals.createdAt))
       .limit(8),
     ctx.db
-      .select({ job: pipelineRuns.job })
+      .select({
+        job: pipelineRuns.job,
+        quota: sql<boolean>`${pipelineRuns.stats} ? 'llmQuotaExhausted'`,
+      })
       .from(pipelineRuns)
       .where(
         sql`started_at >= now() - interval '1 day' and (ok = false or coalesce((stats->>'errors')::int,0) > 0 or coalesce((stats->>'failedJobs')::int,0) > 0)`,
@@ -134,7 +137,7 @@ export const digest: Job = async (ctx) => {
       (p) =>
         `#${p.id} ${(p.note || p.decision?.issues[0] || p.decision?.summary || p.reason).slice(0, 120)}`,
     ),
-    ...failed.map((r) => `任务异常 · ${r.job}`),
+    ...failed.map((r) => `任务异常 · ${r.job}${r.quota ? ' · 模型 API 额度已耗尽' : ''}`),
     ctx.config.siteUrl && new URL('/admin', ctx.config.siteUrl).href,
   ]
     .filter(Boolean)

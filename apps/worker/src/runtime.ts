@@ -1,7 +1,7 @@
 import { calendarDay } from '@deals/core';
 import { createDb, type Db, eq, pageSnapshots, pipelineRuns } from '@deals/db';
 import { createFetcher, type Fetcher, type Page } from './fetcher.ts';
-import { createLlm, type Llm, type LlmConfig } from './llm.ts';
+import { createLlm, type Llm, type LlmConfig, LlmQuotaError } from './llm.ts';
 import { errorMessage, type Stats } from './util.ts';
 
 export interface Config {
@@ -153,6 +153,10 @@ export async function runJob(
   job: Job,
 ): Promise<{ ok: boolean; stats: Stats }> {
   const stats: Stats = {};
+  // Share quota failures only within this run. The next scheduled job probes again.
+  const exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [];
+  const client = (config: LlmConfig, concurrency = 2) =>
+    createLlm(config, stats, rt.signal, concurrency, exhausted);
   const write = (message: string) => log(name, message);
   const ctx: Ctx = {
     ...options,
@@ -163,16 +167,12 @@ export async function runJob(
     stats,
     ...(rt.config.triageModel && rt.config.triageModel !== rt.config.llm.model
       ? {
-          triageLlm: createLlm(
-            { ...rt.config.llm, model: rt.config.triageModel },
-            stats,
-            rt.signal,
-          ),
+          triageLlm: client({ ...rt.config.llm, model: rt.config.triageModel }),
         }
       : {}),
-    extractLlm: createLlm(rt.config.llm, stats, rt.signal),
-    translateLlm: createLlm(rt.config.translate, stats, rt.signal, 3),
-    reviewLlm: createLlm(rt.config.review, stats, rt.signal, 2),
+    extractLlm: client(rt.config.llm),
+    translateLlm: client(rt.config.translate, 3),
+    reviewLlm: client(rt.config.review),
     fetcher: createFetcher(rt.signal),
     log: write,
   };
@@ -193,6 +193,8 @@ export async function runJob(
     error = errorMessage(e);
     write(`failed: ${error}`);
   }
+  // A reviewer or translator may have caught the error and used its normal safe fallback.
+  if (!error && stats.llmQuotaExhausted) error = new LlmQuotaError().message;
   // Partial failure must be visible even when an adapter deliberately isolated the error.
   if (!error && (stats.errors || stats.failedJobs || stats.notifyFailed || stats.exhausted))
     error = 'partial failure: see run statistics';

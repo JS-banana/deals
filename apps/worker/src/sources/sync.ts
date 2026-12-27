@@ -14,6 +14,7 @@ import {
 } from '@deals/db';
 import { z } from 'zod';
 import { extractCandidate } from '../extract.ts';
+import { LlmQuotaError } from '../llm.ts';
 import type { Ctx, Job } from '../runtime.ts';
 import { needsSecondLook, triage } from '../triage.ts';
 import {
@@ -274,7 +275,7 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
         : await triage(ctx, batch)
             .catch(async (error) => {
               ctx.signal.throwIfAborted();
-              if (!ctx.triageLlm) throw error;
+              if (!ctx.triageLlm || error instanceof LlmQuotaError) throw error;
               bump(ctx.stats, 'triageFallback');
               return triage({ ...ctx, triageLlm: undefined }, batch);
             })
@@ -290,7 +291,10 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
                           signalId: row.id,
                           stage: 'triage' as const,
                           outcome: 'retry' as const,
-                          reason: 'triage-unavailable',
+                          reason:
+                            error instanceof LlmQuotaError
+                              ? 'llm-quota-exhausted'
+                              : 'triage-unavailable',
                         },
                       ],
                 );
@@ -342,6 +346,17 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
       } catch (error) {
         ctx.signal.throwIfAborted();
         trace.proposalId = null;
+        // A shared quota failure is not a failed attempt by this merchant.
+        if (error instanceof LlmQuotaError) {
+          if (row.id !== null && !ctx.dryRun)
+            await ctx.db.insert(signalResults).values({
+              ...trace,
+              signalId: row.id,
+              outcome: 'retry',
+              reason: 'llm-quota-exhausted',
+            });
+          throw error;
+        }
         reason = 'processing-error';
         outcome = 'retry';
         bump(ctx.stats, 'errors');

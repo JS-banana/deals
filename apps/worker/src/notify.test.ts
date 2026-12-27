@@ -1,10 +1,66 @@
-import { createDb, eq, rawSignals } from '@deals/db';
+import { createDb, eq, pipelineRuns, rawSignals } from '@deals/db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { digest, postWebhook, webhookBody } from './notify.ts';
 import { loadConfig, runJob } from './runtime.ts';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 const url = process.env.REVIEW_TEST_DATABASE_URL;
+it.skipIf(!url)(
+  'reports quota outages and retries the same credentials on the next run',
+  async () => {
+    const db = createDb(url);
+    const config = loadConfig({
+      LLM_BASE_URL: 'https://fixture.invalid/v1',
+      LLM_API_KEY: 'first',
+      LLM_MODEL: 'extract',
+      REVIEW_BASE_URL: 'https://fixture.invalid/v1/',
+      REVIEW_API_KEY: 'first',
+      REVIEW_MODEL: 'review',
+      TRANSLATE_BASE_URL: 'https://fixture.invalid/v1',
+      TRANSLATE_API_KEY: 'second',
+      TRANSLATE_MODEL: 'translate',
+    });
+    const rt = { db, config, signal: new AbortController().signal };
+    const request = { system: 'test', user: 'test', parse: (raw: unknown) => raw };
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ error: { type: 'insufficient_quota' } }, { status: 429 }),
+      )
+      .mockImplementation(async () => Response.json({ choices: [{ message: { content: '{}' } }] }));
+    vi.stubGlobal('fetch', send);
+    vi.stubEnv('NOTIFY_WEBHOOK_URL', 'https://fixture.invalid/notify');
+    const name = `quota-${crypto.randomUUID()}`;
+    try {
+      const result = await runJob(rt, name, { dryRun: false }, async (ctx) => {
+        await ctx.extractLlm.json(request).catch(() => null);
+        await ctx.reviewLlm.json(request).catch(() => null);
+        await ctx.translateLlm.json(request);
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        stats: { llmQuotaExhausted: 1, llmQuotaSkipped: 1, llmCalls: 1 },
+      });
+      const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.job, name));
+      expect(run?.error).toContain('insufficient_quota');
+      const log = vi.fn();
+      await runJob(rt, 'digest', { dryRun: true }, (ctx) => digest({ ...ctx, log }));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(`${name} · 模型 API 额度已耗尽`));
+      const next = await runJob(rt, name, { dryRun: true }, async (ctx) => {
+        await ctx.extractLlm.json(request);
+      });
+      expect(next.ok).toBe(true);
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally {
+      await db.delete(pipelineRuns).where(eq(pipelineRuns.job, name));
+      await db.$client.end();
+    }
+  },
+);
+
 it.skipIf(!url)(
   'reports exhausted backlog without failing the digest, but fails a newly exhausted sync',
   async () => {
