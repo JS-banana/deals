@@ -24,7 +24,7 @@ import { closeStale, staleReason } from '../close-stale.ts';
 import { readBlocks } from '../evidence-blocks.ts';
 import { extractCandidate, offerKeyFor } from '../extract.ts';
 import { parseSignalRow } from '../import-signals.ts';
-import type { Llm } from '../llm.ts';
+import { type Llm, LlmQuotaError } from '../llm.ts';
 import { pruneSnapshots } from '../prune.ts';
 import { recheck } from '../recheck.ts';
 import { refreshBundles } from '../refresh-bundles.ts';
@@ -631,6 +631,23 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         ).rejects.toThrow('no quota');
         const [waiting] = await tx.select().from(rawSignals).where(eq(rawSignals.id, lead.id));
         expect(waiting).toMatchObject({ attempts: 0, processedAt: null });
+
+        // Even the last per-signal attempt must survive a billing outage, including
+        // one that starts between successful triage and the merchant extraction.
+        await tx.update(rawSignals).set({ attempts: 2 }).where(eq(rawSignals.id, lead.id));
+        const exhausted: Llm = {
+          json: async () => {
+            throw new LlmQuotaError();
+          },
+        };
+        await expect(
+          syncSource({ ...runner, triageLlm: exhausted }, source, catalog),
+        ).rejects.toThrow(LlmQuotaError);
+        await expect(
+          syncSource({ ...runner, triageLlm: llm, extractLlm: exhausted }, source, catalog),
+        ).rejects.toThrow(LlmQuotaError);
+        const [preserved] = await tx.select().from(rawSignals).where(eq(rawSignals.id, lead.id));
+        expect(preserved).toMatchObject({ attempts: 2, processedAt: null });
         await syncSource(
           {
             ...runner,
@@ -661,8 +678,18 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           .from(signalResults)
           .where(eq(signalResults.signalId, lead.id))
           .orderBy(signalResults.id);
-        expect(checks.map((r) => r.outcome)).toEqual(['retry', 'proposal']);
-        const id = checks[1]?.proposalId;
+        expect(checks).toMatchObject([
+          { stage: 'triage', outcome: 'retry', reason: 'triage-unavailable' },
+          { stage: 'triage', outcome: 'retry', reason: 'llm-quota-exhausted' },
+          {
+            stage: 'extract',
+            outcome: 'retry',
+            reason: 'llm-quota-exhausted',
+            snapshotId: expect.any(Number),
+          },
+          { outcome: 'proposal' },
+        ]);
+        const id = checks.at(-1)?.proposalId;
         if (!id) throw new Error('missing intake proposal');
         expect((await approveProposal(runner.db, id)).conflict).toBeNull();
         const stats = {};
@@ -675,7 +702,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         });
         expect(
           await tx.select().from(signalResults).where(eq(signalResults.signalId, lead.id)),
-        ).toHaveLength(2);
+        ).toHaveLength(checks.length);
         throw rollback;
       }),
     ).rejects.toBe(rollback);

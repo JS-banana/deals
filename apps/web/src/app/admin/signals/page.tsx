@@ -30,6 +30,7 @@ const reasonLabels: Record<string, string> = {
   'no-verified-evidence': '没有引文通过核对',
   'processing-error': '处理异常，详见运行记录',
   'triage-unavailable': '初筛服务不可用',
+  'llm-quota-exhausted': '模型 API 额度已耗尽，保留线索等待重试',
   'no-offer': '未发现优惠',
   'out-of-scope': '超出收录范围',
   unsafe: '来源或交易不安全',

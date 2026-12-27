@@ -89,6 +89,12 @@ class RetryableError extends Error {
   }
 }
 
+export class LlmQuotaError extends Error {
+  constructor() {
+    super('LLM HTTP 429: insufficient_quota');
+  }
+}
+
 function decodeJson(content: string): unknown {
   const body = content
     .trim()
@@ -154,6 +160,7 @@ export function createLlm(
   stats: Stats,
   signal: AbortSignal,
   concurrency = 2,
+  exhausted: Pick<LlmConfig, 'baseUrl' | 'apiKey'>[] = [],
 ): Llm {
   const limit = createLimiter(concurrency);
 
@@ -161,9 +168,15 @@ export function createLlm(
     const { baseUrl, apiKey, model } = config;
     if (!baseUrl || !apiKey || !model)
       throw new Error('LLM_BASE_URL, LLM_API_KEY and LLM_MODEL must be set');
+    const endpoint = baseUrl.replace(/\/+$/, '');
+    // Check inside the limiter, including calls that were waiting for a slot.
+    if (exhausted.some((c) => c.baseUrl === endpoint && c.apiKey === apiKey)) {
+      bump(stats, 'llmQuotaSkipped');
+      throw new LlmQuotaError();
+    }
     let response: Response;
     try {
-      response = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      response = await fetch(`${endpoint}/chat/completions`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
         body: JSON.stringify(requestBody({ ...config, baseUrl }, model, messages, options)),
@@ -172,6 +185,21 @@ export function createLlm(
     } catch (error) {
       if (signal.aborted) throw error;
       throw new RetryableError(`LLM network error: ${errorMessage(error)}`);
+    }
+    if (response.status === 429) {
+      const body = (await response.json().catch(() => null)) as {
+        error?: { type?: string; code?: string };
+      } | null;
+      const error = body?.error;
+      if (
+        error?.type === 'insufficient_quota' ||
+        error?.code === 'insufficient_quota' ||
+        error?.code === 'credit_balance_exhausted'
+      ) {
+        exhausted.push({ baseUrl: endpoint, apiKey });
+        bump(stats, 'llmQuotaExhausted');
+        throw new LlmQuotaError();
+      }
     }
     if (response.status === 429 || response.status >= 500) {
       const retryAfter = Number(response.headers.get('retry-after'));

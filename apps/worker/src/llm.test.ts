@@ -1,7 +1,65 @@
-import { describe, expect, it } from 'vitest';
-import { isOpenAi, recordUsage, requestBody } from './llm.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createLlm, isOpenAi, LlmQuotaError, recordUsage, requestBody } from './llm.ts';
 
 const messages = [{ role: 'user' as const, content: 'hi' }];
+
+describe('model quota and rate limits', () => {
+  const config = {
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'test',
+    model: 'm',
+    extraBody: {},
+  };
+  const request = { system: 'test', user: 'test', parse: (raw: unknown) => raw };
+  const success = () => Response.json({ choices: [{ message: { content: '{"ok":true}' } }] });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { type: 'insufficient_quota' },
+    { code: 'insufficient_quota' },
+    { code: 'credit_balance_exhausted' },
+  ])('stops queued calls on explicit quota exhaustion %j', async (error) => {
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { ...error, message: 'sensitive account details' } },
+          { status: 429 },
+        ),
+      );
+    vi.stubGlobal('fetch', send);
+    const stats = {};
+    const llm = createLlm(config, stats, new AbortController().signal, 1);
+    const results = await Promise.allSettled([llm.json(request), llm.json(request)]);
+    for (const result of results) {
+      expect(result.status).toBe('rejected');
+      if (result.status === 'rejected') {
+        expect(result.reason).toBeInstanceOf(LlmQuotaError);
+        expect(result.reason.message).not.toContain('sensitive');
+      }
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(stats).toEqual({ llmQuotaExhausted: 1, llmQuotaSkipped: 1 });
+  });
+
+  it.each(['not JSON', '{"error":{"code":"rate_limit_exceeded","message":"insufficient_quota"}}'])(
+    'keeps retrying temporary or unclassified 429 responses (%s)',
+    async (body) => {
+      const send = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(body, { status: 429, headers: { 'retry-after': '0.001' } }),
+        )
+        .mockResolvedValueOnce(success());
+      vi.stubGlobal('fetch', send);
+      const stats = {};
+      const llm = createLlm(config, stats, new AbortController().signal);
+      await expect(llm.json(request)).resolves.toEqual({ ok: true });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(stats).not.toHaveProperty('llmQuotaExhausted');
+    },
+  );
+});
 
 it('prices cached inputs separately, without billing reasoning twice or pricing unsupported calls', () => {
   const stats: Record<string, number> = {};
