@@ -159,19 +159,15 @@ export function CouponLine({ deal, className }: { deal: DealView; className?: st
   );
 }
 
-/** Compact coupon state for cards: copyable code chip, "auto-applied", or "no code yet". */
+/** Only surface codes or automatic savings actually stated in the offer. */
 export function CouponChip({ deal }: { deal: DealView }) {
   const t = useTranslations('deal.code');
   if (deal.code) return <CodeChip code={deal.code} />;
+  if (!deal.noCode) return null;
   return (
-    <span
-      className={cn(
-        'inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs',
-        deal.noCode ? 'bg-live text-live-foreground' : 'text-muted-foreground',
-      )}
-    >
-      {deal.noCode && <BadgeCheck className="size-3.5" aria-hidden="true" />}
-      {deal.noCode ? t('autoShort') : t('unknownShort')}
+    <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md bg-live px-2 text-xs text-live-foreground">
+      <BadgeCheck className="size-3.5" aria-hidden="true" />
+      {t('autoShort')}
     </span>
   );
 }
@@ -226,14 +222,20 @@ export function DeadlineText({
   compact?: boolean;
 }) {
   return (
-    <p className={cn('flex min-w-0 items-center gap-1.5 text-sm', className)}>
+    <p
+      className={cn(
+        'flex min-w-0 items-center gap-1.5 text-sm',
+        !compact && 'flex-wrap',
+        className,
+      )}
+    >
       <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className={cn('shrink-0 font-medium tabular-nums', TONE[due.tone])}>{due.primary}</span>
       {due.secondary && (
         <span
           className={cn(
-            'truncate text-muted-foreground tabular-nums',
-            compact && 'hidden w-0 grow @[21rem]:inline',
+            'text-muted-foreground tabular-nums',
+            compact && 'hidden w-0 grow truncate @[21rem]:inline',
           )}
         >
           · {due.secondary}

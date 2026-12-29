@@ -1,6 +1,13 @@
 import 'server-only';
 import type { Locale } from '@deals/core';
-import { getDb, getPriceHistory, getProduct, listDeals, listEvents } from '@deals/db';
+import {
+  getDb,
+  getPriceHistory,
+  getProduct,
+  listDeals,
+  listEvents,
+  listProductChanges,
+} from '@deals/db';
 import { unstable_cache } from 'next/cache';
 import { connection } from 'next/server';
 import { getLocale } from 'next-intl/server';
@@ -10,26 +17,34 @@ import { toLocale } from './deal-view';
 /** Share public data across requests; keep rendering and the deal clock request-scoped. */
 function publicQuery<Args extends unknown[], Result>(
   name: string,
-  tag: 'deals' | 'events',
+  tags: Array<'deals' | 'events'>,
   query: (...args: Args) => Promise<Result>,
 ) {
-  const cached = unstable_cache(query, [name], { revalidate: 60, tags: [tag] });
+  const cached = unstable_cache(query, [name], {
+    revalidate: 60,
+    tags,
+  });
   return cache(async (...args: Args) => {
     await connection();
     return cached(...args);
   });
 }
 
-export const getPublishedDeals = publicQuery('published-deals', 'deals', () => listDeals(getDb()));
-export const getEvents = publicQuery('events', 'events', () => listEvents(getDb()));
-export const getProductBySlug = publicQuery('product', 'deals', (slug: string) =>
+export const getPublishedDeals = publicQuery('published-deals', ['deals', 'events'], () =>
+  listDeals(getDb()),
+);
+export const getProductChanges = publicQuery('sitemap-products', ['deals', 'events'], () =>
+  listProductChanges(getDb()),
+);
+export const getEvents = publicQuery('events', ['events'], () => listEvents(getDb()));
+export const getProductBySlug = publicQuery('product', ['deals'], (slug: string) =>
   getProduct(getDb(), slug),
 );
-export const getProductDeals = publicQuery('product-deals', 'deals', (slug: string) =>
+export const getProductDeals = publicQuery('product-deals', ['deals', 'events'], (slug: string) =>
   listDeals(getDb(), { productSlug: slug }),
 );
 
-const getObservations = publicQuery('approved-price-history', 'deals', async (ids: number[]) => {
+const getObservations = publicQuery('approved-price-history', ['deals'], async (ids: number[]) => {
   const rows = await getPriceHistory(getDb(), ids);
   // Next's Data Cache uses JSON, including on disk. Store the same shape on hits and misses.
   return rows.map((row) => ({ ...row, observedAt: row.observedAt.toISOString() }));

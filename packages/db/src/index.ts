@@ -134,6 +134,25 @@ export async function listDeals(db: Db, query: DealQuery = {}): Promise<DealView
   }));
 }
 
+/** Public product pages include all published plans, product details and event names. */
+export async function listProductChanges(db: Db) {
+  const rows = await db
+    .select({
+      slug: products.slug,
+      changed:
+        sql`max(greatest(${deals.updatedAt}, ${products.updatedAt}, ${events.updatedAt}))`.mapWith(
+          deals.updatedAt,
+        ),
+    })
+    .from(deals)
+    .innerJoin(products, eq(deals.productId, products.id))
+    .innerJoin(events, eq(deals.eventId, events.id))
+    .where(eq(deals.status, 'published'))
+    .groupBy(products.slug)
+    .orderBy(asc(products.slug));
+  return rows.map(({ slug, changed }) => ({ slug, lastModified: changed.toISOString() }));
+}
+
 export async function getProduct(db: Db, slug: string) {
   const [row] = await db.select().from(products).where(eq(products.slug, slug)).limit(1);
   return row ? toProduct(row) : null;

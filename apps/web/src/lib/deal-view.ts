@@ -3,12 +3,14 @@ import {
   CATEGORIES,
   type CategorySlug,
   calendarDay,
+  DEFAULT_FILTERS,
   DEFAULT_MERCHANT_TIME_ZONE,
   type DealEvent,
   type DealView,
   dealState,
   discountIssue,
   effectiveDiscountPercent,
+  filterDeals,
   formatMoney,
   isEndingSoon,
   type Locale,
@@ -99,10 +101,22 @@ export function deadline(d: Parameters<typeof dealState>[0], now: Date, t: T, fm
   const label = state === 'upcoming' ? startLabel(d, now, fmt) : endLabel(d, now, fmt);
   const instant = state === 'upcoming' ? d.startsAt : d.endsAt;
   const secondary = instant ? `${label} ${t('deadline.zone')}` : label;
+  if (d.observedEndedAt) {
+    return {
+      primary: t('deadline.observedEnd'),
+      secondary: `${instantLabel(d.observedEndedAt, now, fmt)} ${t('deadline.zone')}`,
+      tone: 'muted',
+    };
+  }
   if (state === 'ended') {
     return { primary: t('deadline.ended'), secondary, tone: 'muted' };
   }
-  if (state === 'unknown') return { primary: t('deadline.unconfirmed'), secondary, tone: 'muted' };
+  if (state === 'unknown')
+    return {
+      primary: t('deadline.unconfirmed'),
+      secondary: secondary ? t('deadline.endLabel', { date: secondary }) : null,
+      tone: 'muted',
+    };
   if (state === 'upcoming') {
     let primary = t('deadline.startsToday');
     if (d.startsAt) {
@@ -223,9 +237,12 @@ export function mainDeal(
   offer?: string | string[],
 ): DealView | undefined {
   if (offer !== undefined) return deals.find((deal) => String(deal.id) === offer);
-  const ended = (d: DealView) => Number(dealState(d, now) === 'ended');
+  const priority = (d: DealView) => {
+    const state = dealState(d, now);
+    return state === 'live' ? 0 : state === 'ended' ? 2 : 1;
+  };
   return [...deals].sort(
-    (a, b) => ended(a) - ended(b) || b.checkedOn.localeCompare(a.checkedOn) || b.id - a.id,
+    (a, b) => priority(a) - priority(b) || b.checkedOn.localeCompare(a.checkedOn) || b.id - a.id,
   )[0];
 }
 
@@ -296,4 +313,61 @@ export function compareRow(d: DealView, now: Date, locale: Locale, t: T, fmt: Fm
     deadline: due.secondary ? `${due.primary} · ${due.secondary}` : due.primary,
     terms: pick(d.terms, locale) || dash,
   };
+}
+
+/** Human-readable price text for feeds, metadata and the deal questions. */
+export function priceSummary(parts: PriceParts) {
+  return [
+    parts.benefit,
+    parts.price && `${parts.price}${parts.unit ? ` ${parts.unit}` : ''}`,
+    parts.discount,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Keep the selected plan and its status in both the search snippet and machine-readable page. */
+export function offerDescription(d: DealView, now: Date, locale: Locale, t: T, fmt: Fmt) {
+  const due = deadline(d, now, t, fmt);
+  return [
+    pick(d.product.summary, locale),
+    pick(d.plan, locale),
+    priceSummary(priceParts(d, locale, t)),
+    due.secondary ? `${due.primary} · ${due.secondary}` : due.primary,
+    pick(d.eligibility, locale),
+    pick(d.renewal, locale),
+  ]
+    .filter(Boolean)
+    .join(' | ');
+}
+
+/** Public discovery links may be community submissions. They are not merchant evidence. */
+export function discoveryUrl(deal: Pick<DealView, 'sourceUrl' | 'merchantUrl'>) {
+  if (!deal.sourceUrl) return null;
+  const url = URL.parse(deal.sourceUrl);
+  if (
+    url?.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.href === URL.parse(deal.merchantUrl)?.href
+  )
+    return null;
+  return url.href;
+}
+
+/** Only recommend offers with positive start evidence, one per product. */
+export function liveAlternatives(deals: readonly DealView[], current: DealView, now: Date) {
+  const live = filterDeals(
+    deals,
+    { ...DEFAULT_FILTERS, category: current.product.category, status: 'live' },
+    now,
+  );
+  const byProduct = new Map<string, DealView>();
+  for (const deal of live) {
+    if (deal.id !== current.id && !byProduct.has(deal.product.slug))
+      byProduct.set(deal.product.slug, deal);
+  }
+  const replacement = byProduct.get(current.product.slug);
+  byProduct.delete(current.product.slug);
+  return { replacement, similar: [...byProduct.values()].slice(0, 3) };
 }

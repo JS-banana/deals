@@ -1,10 +1,12 @@
+import { dealState } from '@deals/core';
 import { ArrowUpRight } from 'lucide-react';
 import { notFound } from 'next/navigation';
 import { getTranslations } from 'next-intl/server';
 import { CommunityVotes } from '@/components/deals/community-votes';
 import { DealModal } from '@/components/deals/deal-modal';
+import { EndedNotice } from '@/components/deals/offer-notice';
 import { DealFacts, DealPanel, ProductHeader } from '@/components/deals/product-detail';
-import { getLang, getNow, getProductDeals } from '@/lib/data';
+import { getLang, getNow, getProductDeals, getPublishedDeals } from '@/lib/data';
 import { dealHref, mainDeal } from '@/lib/deal-view';
 import { localePath } from '@/lib/seo';
 
@@ -25,14 +27,16 @@ export default async function ProductModal({
   const now = getNow();
   const deal = mainDeal(deals, now, (await searchParams).offer);
   if (!deal) notFound();
+  const ended = dealState(deal, now) === 'ended';
   return (
     <DealModal>
       <div className="space-y-5">
         <ProductHeader product={deal.product} level="h2" compact />
+        {ended && <EndedNotice deal={deal} deals={await getPublishedDeals()} now={now} />}
         <DealPanel deal={deal} now={now} variant="modal" />
         <DealFacts deal={deal} now={now} variant="modal" />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-          <CommunityVotes dealId={deal.id} compact />
+          {!ended && <CommunityVotes dealId={deal.id} compact />}
           {/* A plain anchor: a full navigation skips interception and renders the product page. */}
           <a
             href={localePath(dealHref(slug, deal.id), locale)}

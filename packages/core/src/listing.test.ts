@@ -5,6 +5,7 @@ import {
   filterDeals,
   filtersToParams,
   formatMoney,
+  homeSelection,
   moneyParts,
   parseFilters,
 } from './listing.ts';
@@ -154,5 +155,51 @@ describe('dealSchema', () => {
     expect(dealSchema.safeParse({ ...valid, merchantUrl: 'http://example.com' }).success).toBe(
       false,
     );
+  });
+});
+
+describe('default home selection', () => {
+  const example = (
+    id: number,
+    category: DealView['product']['category'],
+    host: string,
+    patch: Partial<DealView> = {},
+  ) =>
+    deal(id, {
+      rank: 1000,
+      merchantUrl: `https://${host}.example.com/item/${id}`,
+      product: { ...deal(id).product, category },
+      ...patch,
+    });
+  it('spreads stores and categories across the first page, keeping pagination stable', () => {
+    const list = [
+      example(1, 'developer', 'shop'),
+      example(2, 'design', 'www.shop'),
+      example(3, 'developer', 'other'),
+      example(4, 'ai', 'editor'),
+      example(5, 'utilities', 'tools'),
+      example(6, 'cloud', 'cloud'),
+    ];
+    const ids = (ds: DealView[]) => ds.map((d) => d.id);
+    expect(ids(homeSelection(list, now, 3))).toEqual([1, 4, 5, 2, 3, 6]);
+    expect(ids(homeSelection(list, now, 6))).toEqual([1, 4, 5, 6, 3, 2]);
+    expect(ids(list)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+  it('respects editorial ranks, verification and time even when another category is available', () => {
+    const sorted = filterDeals(
+      [
+        example(1, 'developer', 'a', { rank: 10 }),
+        example(2, 'developer', 'a', { rank: 10 }),
+        example(3, 'developer', 'a'),
+        example(4, 'ai', 'b', { verified: false, rank: 0 }),
+        example(5, 'utilities', 'c', { startsOn: null, rank: 0 }),
+        example(6, 'cloud', 'd', { startsOn: '2026-11-28' }),
+        example(7, 'cloud', 'e', { observedEndedAt: '2026-11-12T00:00:00Z' }),
+        example(8, 'cloud', 'd', { rank: 1001 }),
+      ],
+      DEFAULT_FILTERS,
+      now,
+    );
+    expect(homeSelection(sorted, now, 12).map((d) => d.id)).toEqual([1, 2, 3, 8, 4, 6, 5]);
   });
 });

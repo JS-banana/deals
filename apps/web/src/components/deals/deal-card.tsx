@@ -42,7 +42,7 @@ export function DealCard({ deal, now }: { deal: DealView; now: Date }) {
       <header className="flex items-start gap-3">
         <ProductLogo product={product} size="card" />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate leading-snug font-semibold">
+          <h3 className="line-clamp-2 leading-snug font-semibold wrap-anywhere">
             <Link
               href={dealHref(product.slug, deal.id)}
               className="outline-none after:absolute after:inset-0 after:rounded-2xl"
@@ -78,7 +78,7 @@ export function DealCard({ deal, now }: { deal: DealView; now: Date }) {
 
       <footer className="mt-3 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 border-t border-dashed pt-3">
         <DeadlineText due={deadline(deal, now, t, fmt)} className="flex-auto text-xs" compact />
-        <CouponChip deal={deal} />
+        {!badges.ended && <CouponChip deal={deal} />}
       </footer>
     </article>
   );

@@ -19,7 +19,8 @@
     "savedCount": "{count, plural, one {Saved, # item} other {Saved, # items}}",
     "menu": "Menu",
     "switchLanguage": "Switch to Chinese",
-    "toggleTheme": "Toggle dark mode"
+    "toggleTheme": "Toggle dark mode",
+    "rss": "RSS"
   },
   "footer": {
     "label": "Site information",
@@ -74,8 +75,7 @@
       "copyFailed": "Couldn't copy. Please select the code manually.",
       "auto": "No code needed · applied automatically",
       "unknown": "Code not published",
-      "autoShort": "Auto-applied",
-      "unknownShort": "No code yet"
+      "autoShort": "Auto-applied"
     },
     "deadline": {
       "zone": "UTC",
@@ -88,7 +88,9 @@
       "daysLeft": "{count, plural, one {# day left} other {# days left}}",
       "endsToday": "Ends today",
       "unconfirmed": "Start unconfirmed",
-      "noEnd": "End date not announced"
+      "noEnd": "End date not announced",
+      "endLabel": "Ends {date}",
+      "observedEnd": "End confirmed"
     },
     "estimatedValue": "Estimated value {amount}"
   },
@@ -135,11 +137,9 @@
     "more": "Show more"
   },
   "hero": {
-    "viewEvent": "Explore {event}",
     "pick": "Editor's pick",
-    "genericTitle": "Digital deals, spelled out",
-    "genericText": "Compare real prices, renewal terms, coupon codes and deadlines.",
-    "seasonSuffix": "Digital Deals",
+    "genericTitle": "Curated digital deals",
+    "genericText": "See what you’ll pay, how renewals work and who qualifies.",
     "endsOn": "Ends {date}",
     "subtitleCount": "{count, plural, one {# unexpired deal} other {# unexpired deals}}",
     "searchButton": "Search",
@@ -148,7 +148,8 @@
       "ai": "AI tools",
       "lifetime": "One-time purchases",
       "existing": "For existing customers"
-    }
+    },
+    "liveCount": "{count, plural, one {# live deal} other {# live deals}}"
   },
   "events": {
     "title": "Events",
@@ -208,12 +209,8 @@
     "dateOnly": "date only",
     "unannounced": "Not announced",
     "observedLive": "live on the merchant's page on {date}",
-    "sources": "Sources",
-    "communitySource": "Community list entry",
-    "merchantSource": "Merchant campaign page",
-    "verifiedNote": "Merchant verified: on the checked date the campaign was confirmed on the merchant's public page.",
-    "communityNote": "Community-sourced: taken from a community list and not yet confirmed on the merchant's page.",
-    "checkedOn": "Checked on {date}.",
+    "merchantSource": "Merchant page",
+    "checkedOn": "Checked {date}",
     "history": "Deal history",
     "current": "Current",
     "priceHistory": "Verified price history",
@@ -235,7 +232,27 @@
       "free_trial": "Free trial",
       "lifetime": "Lifetime",
       "bundle": "Bundle"
-    }
+    },
+    "discovery": "Original source",
+    "observedOn": "Record checked {date}",
+    "howChecked": "How we check",
+    "oldWindow": "Original window",
+    "archive": "This offer has ended",
+    "archiveHint": "Prices and terms below are historical.",
+    "replacement": "See the live offer for this product",
+    "moreLive": "Browse live deals in this category",
+    "allLive": "Browse live deals",
+    "similarLive": "Live deals in this category",
+    "subscribe": "Subscribe to {category} deals via RSS",
+    "askPrice": "What will I pay?",
+    "askBenefit": "What do I get?",
+    "askRenewal": "How does renewal work?",
+    "askEligibility": "Who qualifies?",
+    "askEnd": "When is it available?",
+    "eligibleExisting": "Existing customers qualify",
+    "priceUnknown": "Check the merchant’s page for the final price",
+    "renewUnknown": "Confirm renewal terms with the merchant",
+    "eligibilityUnknown": "Check the merchant’s terms for eligibility"
   },
   "saved": {
     "title": "Saved deals",
@@ -271,64 +288,39 @@
   },
   "about": {
     "title": "How we curate",
-    "lead": "Deal Index curates offers on digital products and services, from software, AI and cloud services to courses, ebooks and creative assets. We look for specific benefits and exclude physical goods, account resale and ordinary listings.",
-    "source": {
-      "title": "Every deal keeps its source",
-      "body": "Each deal links to where it came from: the original community list entry or the merchant's public campaign page. Open any deal to see its source and the date it was last checked."
-    },
+    "lead": "Deal Index covers software, AI and cloud services, technical courses, ebooks and creative assets. We explain who qualifies, what you pay, what you get and how renewal works.",
+    "criteria": "There is no sitewide minimum discount. We consider price cuts, coupons, credits, limited trials and access to paid features for eligible groups. Bundles need a price and contents for the same tier. We exclude standard free plans, regular prices without a benefit, physical goods, pirated products and account resale.",
+    "source": "We find deals through merchant announcements, community lists and reader tips. Deal pages distinguish merchant links from discovery sources. The check date applies to the published record. Availability can change.",
     "marks": {
-      "title": "Two source marks",
-      "body": "Cards only carry badges for exceptions. A deal without a badge is merchant verified.",
-      "verified": "Merchant verified",
-      "verifiedBody": "On the checked date, the campaign was confirmed on the merchant's public page.",
-      "community": "Community-sourced",
-      "communityBody": "Taken from a community list and not yet confirmed on the merchant's page. Treat the merchant's page as the final word."
+      "title": "Reading the evidence",
+      "verified": "Checked on merchant site",
+      "verifiedBody": "We checked the offer against the merchant’s public information. The deal status separately indicates whether the offer has started or ended.",
+      "unverified": "Not fully confirmed with the merchant",
+      "unverifiedBody": "Some terms lack direct confirmation from the merchant. Check the price, eligibility and restrictions before buying."
     },
+    "pipeline": "AI helps extract and translate terms. We check quotes and prices against rules and run a separate review. Uncertain changes go to a human reviewer. We periodically revisit offers and update listings as evidence changes.",
     "prices": {
-      "title": "How prices are written",
-      "body": "Prices keep the merchant's original currency, plan, first-period price and renewal terms, with no currency conversion. One-time, first-year, yearly and monthly prices are labeled separately. Check the plan terms for how long access lasts or how much usage is included. If only a discount is published, the discount is the headline."
+      "title": "What does a price cover?",
+      "body": "We keep the original currency and billing period. Introductory prices can change at renewal. A single payment can cover limited access or credits. Check the license period, device limits and allowances. When only a discount is known, we leave the price open. Confirm taxes, availability and totals at checkout."
     },
     "time": {
-      "title": "How dates and times work",
-      "body": "Campaigns with a precise time show Beijing time on the Chinese site and UTC on the English site. Date-only campaigns keep the date the source gives, with no time added. The end date runs through the full calendar day in the merchant's time zone, or US Pacific time if no zone is specified. A deal with no published start is never treated as not yet started."
+      "title": "Can I claim a deal now?",
+      "body": "Unexpired offers include live, upcoming and start-unconfirmed deals. A deadline alone does not establish that an offer has started. Precise times use UTC in English and Beijing time in Chinese. Calendar dates stay as published and use the merchant’s time zone, or US Pacific time when unspecified."
     },
-    "checkout": {
-      "title": "The checkout price is final",
-      "body": "Discounts, taxes and availability can change at any time. Before you buy, rely on the price and terms shown at the merchant's checkout."
-    },
-    "pipeline": {
-      "title": "How the data is updated",
-      "body": "We refresh deals daily. AI drafts listings and translations. Only offers that pass automated checks and an independent review qualify for automatic publication. Unresolved cases go to a human reviewer."
-    },
-    "steps": {
-      "fetch": {
-        "title": "Fetch",
-        "text": "Check merchant pages and community lists for changes every day."
-      },
-      "draft": {
-        "title": "Draft",
-        "text": "AI extracts prices, dates and terms, and drafts translations."
-      },
-      "review": {
-        "title": "Review",
-        "text": "Check merchant evidence, prices and terms. Send uncertain offers to a human reviewer."
-      },
-      "publish": {
-        "title": "Publish",
-        "text": "The site is updated and price changes are recorded."
-      }
-    },
-    "origin": {
-      "title": "Where the data comes from",
-      "body": "The initial data comes from the community list <link>Awesome-Black-Friday-Cyber-Monday</link> on GitHub. We check and extend it entry by entry."
+    "rss": {
+      "title": "RSS feeds",
+      "all": "All deals",
+      "scope": "Each feed lists up to 30 unexpired offers by check date, newest first. It includes new and updated deals and can include upcoming offers or those with unconfirmed starts.",
+      "body": "Feeds change with published offers, with no fixed daily schedule. Copy a link below into your RSS reader."
     },
     "privacy": {
       "title": "Favorites and privacy",
       "body": "Favorites stay in your browser. They are never uploaded and no account is needed. Clearing your browser data clears them too."
     },
     "feedback": {
-      "title": "Feedback and corrections",
-      "body": "Found a wrong price, date or term, or want to suggest a deal? Open an issue on <link>GitHub</link>."
+      "title": "Submit a deal or correction",
+      "body": "Include a public campaign link, plan, price or benefit, eligibility and deadline. We review submissions before deciding whether to list them. For corrections, include the specific deal link.",
+      "github": "Report an issue on GitHub"
     }
   },
   "notFound": {
@@ -354,7 +346,7 @@
     "duplicate": "You already voted in the last 24 hours.",
     "failed": "Could not submit. Please try again.",
     "unavailable": "Submissions are temporarily unavailable.",
-    "tipTitle": "Submit a deal tip",
+    "tipTitle": "Submit a deal",
     "tipUrl": "Offer or post URL",
     "tipNote": "Describe the offer in one sentence",
     "send": "Submit tip",

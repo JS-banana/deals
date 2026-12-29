@@ -19,7 +19,7 @@ export async function generateMetadata(
   return {
     title: t('metaTitle', { name }),
     description: t('metaDescription', { name }),
-    alternates: alternatesFor(`/category/${slug}`, locale),
+    alternates: alternatesFor(`/category/${slug}`, locale, slug),
   };
 }
 

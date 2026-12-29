@@ -18,7 +18,7 @@ export function LocaleSwitch({ className }: { className?: string }) {
     <a
       href={search ? `${path}?${search}` : path}
       className={cn(
-        'inline-flex h-9 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+        'inline-flex h-9 items-center gap-1.5 rounded-md px-1 text-sm whitespace-nowrap min-[360px]:px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
         className,
       )}
       aria-label={t('switchLanguage')}

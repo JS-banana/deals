@@ -11,6 +11,7 @@ import {
   fileProposal,
   getPriceHistory,
   inArray,
+  listProductChanges,
   type NewProposal,
   type ProposalPayload,
   pageSnapshots,
@@ -262,6 +263,30 @@ describe.skipIf(!databaseUrl)('proposal review transactions', () => {
       });
     },
   );
+
+  it('dates each product once using published changes only, independent of check dates', async () => {
+    const p = candidate();
+    const { dealId } = await createDeal(p);
+    const { dealId: sibling } = await createDeal({ ...p, deal: { ...p.deal, offerKey: 'annual' } });
+    const { dealId: privateOffer } = await createDeal({
+      ...p,
+      deal: { ...p.deal, offerKey: 'private' },
+    });
+    const latest = new Date('2099-10-10T01:00:00Z');
+    await db.update(deals).set({ updatedAt: latest }).where(eq(deals.id, sibling));
+    await db
+      .update(deals)
+      .set({ status: 'hidden', updatedAt: new Date('2099-12-12T00:00:00Z') })
+      .where(eq(deals.id, privateOffer));
+    const select = async () =>
+      (await listProductChanges(db)).filter((row) => row.slug === p.product.slug);
+    expect(await select()).toEqual([{ slug: p.product.slug, lastModified: latest.toISOString() }]);
+    await db
+      .update(deals)
+      .set({ status: 'hidden' })
+      .where(inArray(deals.id, [dealId, sibling]));
+    expect(await select()).toEqual([]);
+  });
 
   it('inherits the lowest published rank only for AI offers of the same product and event', async () => {
     const payload = candidate();

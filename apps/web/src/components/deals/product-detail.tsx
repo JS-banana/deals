@@ -1,5 +1,5 @@
-import { type DealView, formatMoney, pick } from '@deals/core';
-import { ExternalLink } from 'lucide-react';
+import { type DealView, dealState, formatMoney, pick } from '@deals/core';
+import { BadgeCheck, CircleHelp, ExternalLink } from 'lucide-react';
 import { useFormatter, useLocale, useTranslations } from 'next-intl';
 import { Link } from '@/i18n/navigation';
 import {
@@ -10,9 +10,11 @@ import {
   dayLabel,
   deadline,
   dealHref,
+  discoveryUrl,
   exceptionBadges,
   instantLabel,
   priceParts,
+  priceSummary,
   toLocale,
 } from '@/lib/deal-view';
 import { cn } from '@/lib/utils';
@@ -78,6 +80,53 @@ export function ProductHeader({
   );
 }
 
+/** The published check can be a later observation of an end, not a new price verification. */
+function OfferSources({ deal, now }: { deal: DealView; now: Date }) {
+  const t = useTranslations('product');
+  const marks = useTranslations('about.marks');
+  const fmt = useFormatter();
+  const source = discoveryUrl(deal);
+  const Icon = deal.verified ? BadgeCheck : CircleHelp;
+  const date = dayLabel(deal.checkedOn, now, fmt, true);
+  return (
+    <div className="space-y-1 text-xs leading-relaxed wrap-anywhere text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-x-2">
+        <Link
+          href="/about"
+          className="inline-flex min-h-6 items-center gap-1 font-medium text-foreground hover:underline"
+          title={t('howChecked')}
+        >
+          <Icon className="size-4 shrink-0" aria-hidden="true" />
+          {marks(deal.verified ? 'verified' : 'unverified')}
+        </Link>
+        <span>{t(deal.observedEndedAt ? 'observedOn' : 'checkedOn', { date })}</span>
+      </p>
+      <p className="flex flex-wrap gap-x-4">
+        <a
+          className="inline-flex min-h-6 items-center gap-1 underline underline-offset-4 hover:text-foreground"
+          href={deal.merchantUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {t('merchantSource')} · {host(deal.merchantUrl)}{' '}
+          <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+        </a>
+        {source && (
+          <a
+            className="inline-flex min-h-6 items-center gap-1 underline underline-offset-4 hover:text-foreground"
+            href={source}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+          >
+            {t('discovery')} · {host(source)}{' '}
+            <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+          </a>
+        )}
+      </p>
+    </div>
+  );
+}
+
 /** Price, coupon, deadline and the primary call to action. */
 export function DealPanel({
   deal,
@@ -108,15 +157,22 @@ export function DealPanel({
           {pick(deal.event.name, locale)} · {pick(deal.plan, locale)}
         </p>
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <DealBadges badges={badges} />
+          {!badges.ended && <DealBadges badges={badges} />}
           <DeadlineText due={deadline(deal, now, td, fmt)} className="text-xs" />
         </div>
       </div>
       <div className="space-y-2">
         <PriceLine parts={priceParts(deal, locale, td)} size="lg" />
         {note && <p className="text-sm text-muted-foreground">{note}</p>}
+        <OfferSources deal={deal} now={now} />
       </div>
-      {(deal.code || deal.noCode) && <CouponLine deal={deal} />}
+      {badges.ended
+        ? deal.code && (
+            <p className="text-sm text-muted-foreground">
+              {td('code.label')} · <code className="wrap-anywhere">{deal.code}</code>
+            </p>
+          )
+        : (deal.code || deal.noCode) && <CouponLine deal={deal} />}
       <div
         className={
           modal
@@ -124,18 +180,20 @@ export function DealPanel({
             : 'grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-4'
         }
       >
-        <a
-          href={deal.merchantUrl}
-          target="_blank"
-          rel="noopener"
-          className={cn(
-            'inline-flex items-center justify-center gap-2 rounded-xl bg-primary font-medium text-primary-foreground transition-colors outline-none hover:bg-primary/85 focus-visible:ring-3 focus-visible:ring-ring/50',
-            modal ? 'h-11 min-w-40 flex-1 px-4 text-sm' : 'col-span-2 h-12 w-full px-5 text-base',
-          )}
-        >
-          {t('visit')}
-          <ExternalLink className="size-4" aria-hidden="true" />
-        </a>
+        {!badges.ended && (
+          <a
+            href={deal.merchantUrl}
+            target="_blank"
+            rel="noopener"
+            className={cn(
+              'inline-flex items-center justify-center gap-2 rounded-xl bg-primary font-medium text-primary-foreground transition-colors outline-none hover:bg-primary/85 focus-visible:ring-3 focus-visible:ring-ring/50',
+              modal ? 'h-11 min-w-40 flex-1 px-4 text-sm' : 'col-span-2 h-12 w-full px-5 text-base',
+            )}
+          >
+            {t('visit')}
+            <ExternalLink className="size-4" aria-hidden="true" />
+          </a>
+        )}
         <SaveButton
           variant="full"
           slug={deal.product.slug}
@@ -148,7 +206,7 @@ export function DealPanel({
           variant={modal ? 'button' : 'label'}
         />
       </div>
-      <p className="text-xs text-muted-foreground">{t('checkoutNote')}</p>
+      {!badges.ended && <p className="text-xs text-muted-foreground">{t('checkoutNote')}</p>}
     </section>
   );
 }
@@ -167,6 +225,7 @@ export function DealFacts({
   const fmt = useFormatter();
   const locale = toLocale(useLocale());
   const modal = variant === 'modal';
+  const td = useTranslations('deal');
 
   const bound = (at: string | null, on: string | null) => {
     if (at) return `${instantLabel(at, now, fmt, true)} ${t('zone')}`;
@@ -178,22 +237,45 @@ export function DealFacts({
   if (start && end) validity = `${start} – ${end}`;
   else if (end) validity = t('until', { date: end });
   else if (start) validity = t('from', { date: start });
+  if (dealState(deal, now) === 'unknown') {
+    validity = [td('deadline.unconfirmed'), validity].filter(Boolean).join(' · ');
+  }
 
   const terms = pick(deal.terms, locale);
   const benefit = pick(deal.benefitSummary, locale);
   const howToClaim = pick(deal.howToClaim, locale);
+  const price = priceParts(deal, locale, td);
   const notes = [
     [t('terms'), terms],
-    [t('benefit'), benefit],
+    [t('benefit'), modal || !price.benefit ? benefit : null],
     [t('howToClaim'), howToClaim],
   ].filter(([, value]) => value);
+  const eligibility = pick(deal.eligibility, locale);
+  const renewal = pick(deal.renewal, locale);
+  const showRenewal =
+    !deal.oneTime &&
+    ((deal.billing !== 'other' && deal.billing !== 'one_time') || deal.offerType === 'free_trial');
+  const priceText = [priceSummary(price), !price.benefit && !price.price && t('priceUnknown')]
+    .filter(Boolean)
+    .join(' · ');
   const rows = [
+    ...(!modal
+      ? [
+          [t(price.benefit ? 'askBenefit' : 'askPrice'), priceText],
+          [
+            t('askEligibility'),
+            eligibility || (deal.existingUsers ? t('eligibleExisting') : t('eligibilityUnknown')),
+          ],
+          [t('askRenewal'), renewal || (showRenewal ? t('renewUnknown') : null)],
+        ]
+      : [
+          [t('eligibility'), eligibility],
+          [t('renewal'), renewal],
+        ]),
+    [t('existingUsers'), deal.existingUsers && (modal || eligibility) ? t('yes') : null],
+    [t(deal.observedEndedAt ? 'oldWindow' : 'askEnd'), validity],
     [t('offerType'), deal.offerType === 'discount' ? null : t(`offerTypes.${deal.offerType}`)],
     ...(modal ? [] : notes),
-    [t('validity'), validity],
-    [t('eligibility'), pick(deal.eligibility, locale)],
-    [t('existingUsers'), deal.existingUsers ? t('yes') : null],
-    [t('renewal'), pick(deal.renewal, locale)],
   ].filter(([, value]) => value);
 
   return (
@@ -225,7 +307,7 @@ export function DealFacts({
           {rows.map(([label, value]) => (
             <div
               key={label}
-              className={modal ? undefined : 'grid gap-1 py-3 sm:grid-cols-[7rem_1fr] sm:gap-4'}
+              className={modal ? undefined : 'grid gap-1 py-3 sm:grid-cols-[10rem_1fr] sm:gap-4'}
             >
               <dt className={cn('text-muted-foreground', modal ? 'text-xs' : 'text-sm')}>
                 {label}
