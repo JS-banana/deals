@@ -1,8 +1,12 @@
-import type { Deal } from '@deals/core';
+import { type Deal, dealSchema } from '@deals/core';
 import type { Evidence } from '@deals/db';
 import { describe, expect, it } from 'vitest';
+import { recoverCardEvidence, relatedCoverage } from './agent-evidence.ts';
 import { type AuditCandidate, type AuditResult, decideProposal, shouldExecute } from './audit.ts';
 import { replayMetrics } from './audit-eval.ts';
+import { readBlocks } from './evidence-blocks.ts';
+import { extractPage } from './fetcher.ts';
+import samples from './fixtures/deals-36.json' with { type: 'json' };
 import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import {
   AUDIT_SYSTEM,
@@ -16,7 +20,8 @@ import {
   translateSystem,
 } from './prompts.ts';
 import { loadConfig } from './runtime.ts';
-import { hasLabel, matchesTier, missingMerchantEvidence } from './verify.ts';
+import { sha256 } from './util.ts';
+import { hasLabel, matchesTier, missingMerchantEvidence, verifyEvidence } from './verify.ts';
 
 function merchantGaps(item: AuditCandidate, text: string) {
   return missingMerchantEvidence(item.payload.deal, item.changes, item.evidence, {
@@ -1441,4 +1446,139 @@ it('compacts repeated audit quotes only within the exact source and text', () =>
   ]);
   expect(input.PAGE.text).toBe(page);
   expect(entries).toEqual(original);
+});
+
+describe('Deals #36 · autonomous intake', () => {
+  const checks = { sku: 'match', terms: 'match', identity: 'match' } as const;
+  const perfect: AuditResult = {
+    ...audit,
+    score: 100,
+    dims: { accuracy: 100, billingAndTerms: 100, relevance: 100, copyQuality: 100 },
+    checks,
+  };
+  const agent = {
+    ...candidate,
+    auditInputs: { ...candidate.auditInputs, autonomous: true as const },
+  };
+  it('requires explicit independent checks and preserves all rollout switches', () => {
+    expect(loadConfig({}).agentAutonomousReview).toBe(false);
+    expect(decide(audit, agent).action).toBe('manual_review');
+    expect(decide(perfect, agent).action).toBe('auto_approve');
+    expect(
+      shouldExecute('create', decide(perfect, agent), {
+        ...policy,
+        create: true,
+        shadowOnly: true,
+      }),
+    ).toBe(false);
+    expect(decide({ ...perfect, score: 84 }, agent).action).toBe('manual_review');
+    expect(decide(perfect, { ...agent, confidence: 0.79 }).action).toBe('manual_review');
+    expect(
+      decide(perfect, { ...agent, auditInputs: { ...agent.auditInputs, dropped: 1 } }).action,
+    ).toBe('manual_review');
+    for (const key of ['sku', 'terms', 'identity']) {
+      for (const result of ['unknown', 'conflict']) {
+        const v = { ...perfect, checks: { ...checks, [key]: result } };
+        expect(decide(v, agent).action).toBe('manual_review');
+        if (result === 'unknown')
+          expect(decide({ ...v, verdict: 'reject', score: 5 }, agent).action).toBe('manual_review');
+      }
+    }
+  });
+  it.each(samples.cases)('$name · distinct snapshots and no cross-page approval', (c) => {
+    const { product, campaign, expected } = c;
+    const deal = dealSchema.parse({
+      ...candidate.payload.deal,
+      priceAmount: null,
+      originalAmount: null,
+      discountAmount: null,
+      code: null,
+      endsOn: null,
+      currency: c.currency,
+      plan: { zh: c.plan, en: '' },
+      terms: { zh: c.role, en: '' },
+      checkedOn: samples.asOf.slice(0, 10),
+      merchantUrl: product.url,
+      sourceUrl: upstream,
+      ...c.claims,
+    });
+    const quotes = Object.entries(c.quotes).map(([field, quote]) => ({ field, quote }));
+    const primary = verifyEvidence(quotes, [product]).kept;
+    const gaps = missingMerchantEvidence(deal, [], primary, product);
+    const sameOrigin = new URL(product.url).origin === new URL(campaign.url).origin;
+    expect(sameOrigin).toBe(expected.sameOrigin);
+    const coverage = relatedCoverage(deal, gaps, quotes, campaign);
+    for (const [actual, want] of [
+      [gaps, expected.gaps],
+      [coverage.located, expected.located],
+      [coverage.supported, expected.supported],
+    ] as const)
+      expect([...actual].sort()).toEqual([...want].sort());
+    const input: AuditCandidate = {
+      ...agent,
+      evidence: primary,
+      payload: { ...agent.payload, product: { ...agent.payload.product, name: c.name }, deal },
+      auditInputs: {
+        autonomous: true,
+        merchantUrl: product.url,
+        merchantPlan: c.plan,
+        upstreamText: '',
+        dropped: 0,
+        notes: sameOrigin ? [] : ['第二候选页未完成独立核对'],
+        related: sameOrigin
+          ? {
+              role: 'campaign',
+              url: campaign.url,
+              snapshotId: 2,
+              hash: sha256(campaign.text),
+              ...coverage,
+            }
+          : undefined,
+      },
+    };
+    for (const result of [perfect, { ...perfect, verdict: 'reject' as const, score: 1 }])
+      expect(decide(result, input, product.text).action).toBe('manual_review');
+    if (c.name === 'DEVONthink') {
+      expect([gaps.length, coverage.located.length, coverage.supported.length]).toEqual([10, 9, 6]);
+      const expanded = quotes.map((e) =>
+        e.field === 'existingUsers'
+          ? { ...e, quote: 'used for purchasing additional seats and upgrades' }
+          : e,
+      );
+      expect(relatedCoverage(deal, gaps, expanded, campaign).supported).toEqual(
+        expect.arrayContaining([...coverage.supported, 'existingUsers']),
+      );
+    }
+  });
+  it.each([
+    ['one card', '<p>now USD 19</p>', true],
+    ['struck', '<p><del>now USD 19</del></p>', false],
+    ['sibling', '</article><article><h2>Team</h2><p>now USD 19</p>', false],
+    ['two prices', '<p>now USD 19</p><p>now USD 29</p>', false],
+    ['duplicate label', '<p>now USD 19</p></article><article><h2>Pro</h2>', false],
+    ['shared line', '<p>now USD 19</p></article><article><h2>Team</h2><p>now USD 19</p>', false],
+    ['ended', '<p>now USD 19</p><p>Sale has ended</p>', false],
+    ['currency', '<p>now CAD 19</p>', false],
+    ['wrong role', '<p>regular USD 19</p>', false],
+  ] as const)('bounded card recovery: %s', (_, body, ok) => {
+    const html = `<article><h2>Pro</h2>${body}</article>`;
+    const actual = recoverCardEvidence(
+      candidate.payload.deal,
+      'Pro',
+      {
+        url: merchant,
+        status: 200,
+        hash: sha256(html),
+        error: null,
+        title: null,
+        icons: [],
+        structure: readBlocks(html),
+        text: extractPage(html, merchant).text,
+      },
+      ['priceAmount', 'code', 'endsOn', 'eligibility'],
+    );
+    expect(actual).toEqual(
+      ok ? [{ field: 'priceAmount', quote: 'now USD 19', url: merchant }] : [],
+    );
+  });
 });

@@ -23,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { closeStale, staleReason } from '../close-stale.ts';
 import { readBlocks } from '../evidence-blocks.ts';
 import { extractCandidate, offerKeyFor } from '../extract.ts';
+import samples from '../fixtures/deals-36.json' with { type: 'json' };
 import { parseSignalRow } from '../import-signals.ts';
 import { type Llm, LlmQuotaError } from '../llm.ts';
 import { pruneSnapshots } from '../prune.ts';
@@ -35,6 +36,7 @@ import { loadConfig } from '../runtime.ts';
 import { tierQuote } from '../storefront.ts';
 import { triageEval } from '../triage-eval.ts';
 import { type Catalog, entryKey, loadCatalog, UPSTREAM_REPO } from '../upstream.ts';
+import { sha256 } from '../util.ts';
 import { syncSource } from './sync.ts';
 import type { SourceConfig } from './types.ts';
 
@@ -185,6 +187,432 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
   }
   const filed = () =>
     db.select().from(proposals).where(sql`payload->'product'->>'slug' = ${prefix}`);
+
+  it('replays the six #36 pairs in both orders with a perfect reviewer', async () => {
+    const rollback = new Error('rollback six cases');
+    const source = {
+      id: 'agent-collected',
+      type: 'user_tip',
+      enabled: true,
+      target: '',
+      quota: 1,
+    } as const;
+    vi.setSystemTime(new Date(samples.asOf));
+    try {
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`lock table raw_signals in share row exclusive mode`);
+          await tx.delete(rawSignals).where(eq(rawSignals.sourceId, source.id));
+          const isolated = Object.assign(tx, { $client: db.$client });
+          const catalog = await loadCatalog({ ...ctx, db: isolated });
+          catalog.events = catalog.events.filter((e) => e.slug === prefix);
+          catalog.products = [];
+          for (const sample of samples.cases) {
+            const { product, campaign, expected, name, claims, plan } = sample;
+            for (const reversed of [false, true]) {
+              const urls = [product.url, campaign.url];
+              const [row] = await tx
+                .insert(rawSignals)
+                .values(
+                  parseSignalRow(
+                    JSON.stringify({
+                      source: 'fixture',
+                      sourceUrl: `https://discovery.example/${encodeURIComponent(name)}`,
+                      title: name,
+                      quote: sample.role,
+                      merchantUrls: reversed ? urls.reverse() : urls,
+                      campaignUrl: expected.sameOrigin ? campaign.url : undefined,
+                    }),
+                  ),
+                )
+                .returning();
+              if (!row) throw new Error('missing sample');
+              const captured: string[] = [];
+              const audited: string[] = [];
+              await syncSource(
+                {
+                  ...ctx,
+                  db: isolated,
+                  stats: {},
+                  config: loadConfig({
+                    AGENT_AUTONOMOUS_REVIEW: 'true',
+                    AUTO_APPROVE_CREATE: 'true',
+                    AUTO_REJECT_ENABLED: 'true',
+                  }),
+                  fetcher: {
+                    ...ctx.fetcher,
+                    page: async (url) => {
+                      captured.push(url);
+                      const doc = url === product.url ? product : campaign;
+                      return {
+                        ...(await ctx.fetcher.page(url)),
+                        text: doc.text,
+                        hash: sha256(doc.text),
+                      };
+                    },
+                  },
+                  extractLlm: {
+                    json: async (r) =>
+                      r.parse(
+                        r.system.startsWith('Classify')
+                          ? {
+                              results: [
+                                {
+                                  id: 0,
+                                  isDeal: true,
+                                  productName: name,
+                                  offerType: 'discount',
+                                  merchantUrl:
+                                    reversed && expected.sameOrigin ? campaign.url : product.url,
+                                },
+                              ],
+                            }
+                          : {
+                              product: { category: 'developer', summary: '软件' },
+                              deal: {
+                                plan,
+                                merchantPlan: plan,
+                                terms: '见活动原文',
+                                billing: 'other',
+                                currency: sample.currency,
+                                ...Object.fromEntries(
+                                  Object.entries(claims).map(([k, v]) => [
+                                    k,
+                                    typeof v === 'object' ? v.zh : v,
+                                  ]),
+                                ),
+                              },
+                              evidence: Object.entries(sample.quotes).map(([field, quote]) => ({
+                                field,
+                                quote,
+                              })),
+                              confidence: 1,
+                            },
+                      ),
+                  },
+                  reviewLlm: {
+                    json: async (r) => {
+                      audited.push(r.user);
+                      return r.parse({
+                        verdict: 'approve',
+                        score: 100,
+                        dims: {
+                          accuracy: 100,
+                          billingAndTerms: 100,
+                          relevance: 100,
+                          copyQuality: 100,
+                        },
+                        checks: { sku: 'match', terms: 'match', identity: 'match' },
+                        issues: [],
+                        summary: 'fixture',
+                      });
+                    },
+                  },
+                },
+                source,
+                catalog,
+              );
+              const [receipt] = await tx
+                .select()
+                .from(signalResults)
+                .where(eq(signalResults.signalId, row.id));
+              expect(receipt?.outcome, name).toBe('needs_evidence');
+              expect(receipt?.details.route).toBe(
+                expected.sameOrigin ? 'compared' : 'different-origin',
+              );
+              if (expected.sameOrigin) {
+                expect(receipt?.reason).toBe('agent-related-hold');
+                const ref = receipt?.details.agentHold?.auditInputs.related;
+                expect(ref).toMatchObject({
+                  url: campaign.url,
+                  hash: sha256(campaign.text),
+                  snapshotId: receipt?.relatedSnapshotId,
+                });
+                expect([...(receipt?.details.gaps ?? [])].sort()).toEqual(
+                  [...expected.gaps].sort(),
+                );
+                expect([...(ref?.located ?? [])].sort()).toEqual([...expected.located].sort());
+                expect([...(ref?.supported ?? [])].sort()).toEqual([...expected.supported].sort());
+                expect(audited).toHaveLength(1);
+                expect(JSON.parse(audited[0] ?? '{}')).toMatchObject({
+                  PAGE: product,
+                  RELATED: campaign,
+                });
+              } else {
+                // Without the campaign the course has no provable discount or sale price.
+                const invalid = name === 'Tech Contracts Academy';
+                expect(receipt?.reason).toBe(invalid ? 'unverifiable' : 'agent-cross-origin');
+                expect(audited).toHaveLength(invalid ? 0 : 1);
+                expect(audited.join('')).not.toContain(campaign.url);
+              }
+              expect(captured).toEqual(
+                expected.sameOrigin ? [product.url, campaign.url] : [product.url],
+              );
+              expect(receipt?.details.selectedIndex).toBe(reversed ? 1 : 0);
+              expect(receipt?.proposalId).toBeNull();
+              expect(receipt?.snapshotId).toBeTypeOf('number');
+              expect(!!receipt?.relatedSnapshotId).toBe(expected.sameOrigin);
+            }
+          }
+          throw rollback;
+        }),
+      ).rejects.toThrow(rollback);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['publish', 'proposal', 'proposals', 'approved'],
+    ['reject', 'proposal', 'proposals', 'rejected'],
+    ['shadow', 'proposal', 'proposals', 'pending'],
+    ['legacy', 'proposal', 'proposals', 'pending'],
+    ['unknown', 'needs_evidence', 'agent-scope-unconfirmed', null],
+    ['missing-checks', 'needs_evidence', 'agent-scope-unconfirmed', null],
+    ['review', 'needs_evidence', 'agent-audit-hold', null],
+    ['other-tier', 'needs_evidence', 'agent-evidence-incomplete', null],
+    ['untrusted', 'needs_evidence', 'agent-evidence-incomplete', null],
+    ['related', 'needs_evidence', 'agent-related-hold', null],
+    ['related-retry', 'needs_evidence', 'agent-related-hold', null],
+    ['cross', 'needs_evidence', 'agent-cross-origin', null],
+    ['outage', 'failed', 'agent-audit-unavailable', null],
+    ['quota', 'retry', 'llm-quota-exhausted', null],
+  ] as const)('agent review with no live services: %s', async (mode, outcome, reason, status) => {
+    const rollback = new Error('rollback autonomous agent');
+    await expect(
+      db.transaction(async (tx) => {
+        const source = {
+          id: 'agent-collected',
+          type: 'user_tip',
+          enabled: true,
+          target: '',
+          quota: 1,
+        } as const;
+        await tx.execute(sql`lock table raw_signals in share row exclusive mode`);
+        await tx.delete(rawSignals).where(eq(rawSignals.sourceId, source.id));
+        const site = `https://${host}`;
+        const selected = `${site}/plans`;
+        const other = mode === 'cross' ? 'https://unrelated.example/sale' : `${site}/sale`;
+        const pair = mode === 'cross' || mode === 'related' || mode === 'related-retry';
+        const [product] = await tx
+          .insert(products)
+          .values({
+            slug: prefix,
+            name: prefix,
+            website: mode === 'untrusted' ? 'https://unrelated.example' : site,
+            category: 'developer',
+            summary: { zh: '工具', en: 'Tool' },
+          })
+          .returning();
+        const [row] = await tx
+          .insert(rawSignals)
+          .values(
+            parseSignalRow(
+              JSON.stringify({
+                source: 'test',
+                sourceUrl: 'https://discovery.example/news',
+                title: prefix,
+                quote: 'Pro 25% off',
+                merchantUrls: pair ? [selected, other] : [selected],
+              }),
+            ),
+          )
+          .returning();
+        if (!product || !row) throw new Error('missing agent fixtures');
+        const calls: string[] = [];
+        const prompts: string[] = [];
+        const html = `<article><h2>Pro</h2><p>Pro 25% off</p>${mode === 'other-tier' ? '</article><article><h2>Team</h2>' : ''}<p>now USD 75</p></article>`;
+        const c: Ctx = {
+          ...ctx,
+          db: Object.assign(tx, { $client: db.$client }),
+          stats: {},
+          config: loadConfig({
+            AGENT_AUTONOMOUS_REVIEW: String(mode !== 'legacy'),
+            AUTO_APPROVE_CREATE: String(mode !== 'shadow'),
+            AUTO_REJECT_ENABLED: 'true',
+          }),
+          fetcher: {
+            ...ctx.fetcher,
+            page: async (url) => {
+              calls.push(url);
+              if (mode === 'related-retry' && url === other && calls.length === 2) {
+                return {
+                  ...(await ctx.fetcher.page(url)),
+                  status: 503,
+                  error: 'http-503',
+                  text: '',
+                  hash: null,
+                };
+              }
+              return {
+                ...(await ctx.fetcher.page(url)),
+                text:
+                  url === selected
+                    ? [
+                        prefix,
+                        'Pro',
+                        'Pro 25% off',
+                        ...(mode === 'other-tier' ? ['Team'] : []),
+                        'now USD 75',
+                      ].join('\n')
+                    : 'Pro 25% off',
+                structure: readBlocks(url === selected ? html : '<p>Pro 25% off</p>'),
+              };
+            },
+          },
+          extractLlm: {
+            json: async (r) =>
+              r.system.startsWith('Classify')
+                ? llm.json(r)
+                : r.parse({
+                    product: { category: 'developer', summary: '工具' },
+                    deal: {
+                      plan: 'Pro',
+                      merchantPlan: 'Pro',
+                      terms: 'Pro 享受 25% 折扣',
+                      billing: 'other',
+                      priceAmount: 75,
+                      currency: 'USD',
+                      discountPercent: 25,
+                    },
+                    evidence: [
+                      { field: 'discountPercent', quote: 'Pro 25% off' },
+                      { field: 'terms', quote: 'Pro 25% off' },
+                      ...(pair || mode === 'other-tier'
+                        ? [{ field: 'priceAmount', quote: 'now USD 75' }]
+                        : []),
+                    ],
+                    confidence: 0.99,
+                  }),
+          },
+          reviewLlm: {
+            json: async (r) => {
+              prompts.push(r.system);
+              if (mode === 'outage') throw new Error('offline');
+              if (mode === 'quota') throw new LlmQuotaError();
+              return r.parse({
+                verdict: mode === 'reject' ? 'reject' : mode === 'review' ? 'review' : 'approve',
+                score: mode === 'reject' ? 20 : 100,
+                dims: { accuracy: 100, billingAndTerms: 100, relevance: 100, copyQuality: 100 },
+                issues: [],
+                summary: 'fixture',
+                checks:
+                  mode === 'missing-checks'
+                    ? undefined
+                    : {
+                        sku: 'match',
+                        terms: mode === 'unknown' ? 'unknown' : 'match',
+                        identity: 'match',
+                      },
+              });
+            },
+          },
+        };
+        const catalog = await loadCatalog(c);
+        catalog.events = catalog.events.filter((e) => e.slug === prefix);
+        const sync = () => syncSource(c, source, catalog);
+        if (mode === 'quota') await expect(sync()).rejects.toBeInstanceOf(LlmQuotaError);
+        else {
+          await sync();
+          if (mode === 'outage') {
+            await sync();
+            await sync();
+          }
+          // Closed or exhausted rows must not call either service again.
+          await sync();
+        }
+        const receipts = await tx
+          .select()
+          .from(signalResults)
+          .where(eq(signalResults.signalId, row.id))
+          .orderBy(signalResults.id);
+        expect(receipts.map((r) => r.outcome)).toEqual(
+          mode === 'outage'
+            ? ['retry', 'retry', 'failed']
+            : mode === 'related-retry'
+              ? ['retry', outcome]
+              : [outcome],
+        );
+        const last = receipts.at(-1);
+        expect(last?.reason).toBe(reason);
+        expect(prompts).toHaveLength(mode === 'outage' ? 3 : 1);
+        expect(prompts[0]?.includes('"checks"')).toBe(mode !== 'legacy');
+        expect(calls).toEqual(
+          mode === 'related-retry'
+            ? [selected, other, selected, other]
+            : mode === 'related'
+              ? [selected, other]
+              : Array(prompts.length).fill(selected),
+        );
+        const saved = await tx
+          .select()
+          .from(proposals)
+          .where(sql`payload->'product'->>'slug' = ${prefix}`);
+        expect(saved.map((p) => p.status)).toEqual(status ? [status] : []);
+        const published = await tx.select().from(deals).where(eq(deals.productId, product.id));
+        expect(published).toHaveLength(mode === 'publish' ? 1 : 0);
+        if (status) expect(last?.proposalId).toBe(saved[0]?.id);
+        else {
+          expect(last?.proposalId).toBeNull();
+          if (mode !== 'quota')
+            expect(last?.details.agentHold).toMatchObject({
+              reason,
+              auditInputs: { autonomous: true },
+              decision: { action: 'manual_review' },
+              payload: { deal: { priceAmount: 75 } },
+            });
+        }
+        if (mode === 'related') {
+          expect(last?.details.agentHold?.auditInputs.related?.snapshotId).toBe(
+            last?.relatedSnapshotId,
+          );
+          expect(last?.relatedSnapshotId).toBeTypeOf('number');
+        }
+        if (mode === 'publish' || mode === 'shadow') {
+          expect(last?.details.recoveredFields).toEqual(['priceAmount']);
+          expect(saved[0]?.evidence).toContainEqual({
+            field: 'priceAmount',
+            quote: 'now USD 75',
+            url: selected,
+          });
+          expect(saved[0]?.shadowDecision).toMatchObject({
+            action: 'auto_approve',
+            verified: true,
+            checks: { terms: 'match' },
+          });
+          if (mode === 'publish') expect(published[0]?.verified).toBe(true);
+        }
+        const [signal] = await tx.select().from(rawSignals).where(eq(rawSignals.id, row.id));
+        expect(signal?.attempts).toBe(mode === 'outage' ? 3 : mode === 'related-retry' ? 1 : 0);
+        expect(!!signal?.processedAt).toBe(mode !== 'outage' && mode !== 'quota');
+        if (mode === 'related') {
+          // New evidence can resolve the exact same offer. An unchanged submission cannot.
+          const revised = parseSignalRow(
+            JSON.stringify({
+              source: 'test',
+              sourceUrl: row.signal.sourceUrl,
+              title: prefix,
+              quote: 'Pro now USD 75, 25% off',
+              merchantUrls: [selected],
+            }),
+          );
+          expect(revised.signalKey).toBe(row.signalKey);
+          expect(revised.fingerprint).not.toBe(row.fingerprint);
+          await tx.insert(rawSignals).values(revised);
+          await sync();
+          expect(c.stats.autoApproved).toBe(1);
+          expect(c.stats.pendingReview).toBeUndefined();
+          expect(
+            await tx.insert(rawSignals).values(revised).onConflictDoNothing().returning(),
+          ).toHaveLength(0);
+          expect(await tx.select().from(deals).where(eq(deals.productId, product.id))).toHaveLength(
+            1,
+          );
+        }
+        throw rollback;
+      }),
+    ).rejects.toThrow(rollback);
+  });
 
   it('previews both submitted pages without promoting alternate quotes or changing the queue', async () => {
     const rollback = new Error('rollback route preview');

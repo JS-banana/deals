@@ -135,6 +135,10 @@ async function examine(
   if (source.type === 'rss' && typeof officialHost === 'string') trustedHosts.push(officialHost);
   const selectedIndex = signal.candidateUrls.indexOf(url);
   trace.details.selectedIndex = selectedIndex;
+  const autonomous = agent && ctx.config.agentAutonomousReview === true;
+  // Never silently reduce an ambiguous submission to a single trusted listing.
+  if (autonomous && (selectedIndex < 0 || signal.candidateUrls.length > 2))
+    return 'agent-evidence-incomplete';
   const alternate =
     agent && selectedIndex >= 0 && signal.candidateUrls.length === 2
       ? signal.candidateUrls[1 - selectedIndex]
@@ -143,6 +147,7 @@ async function examine(
   const result = await extractCandidate(ctx, {
     entry,
     trace,
+    autonomous,
     identity: agent ? signal.identity : undefined,
     related: alternate
       ? { url: alternate, role: signal.campaignUrl ? 'campaign' : 'alternate' }
@@ -327,9 +332,14 @@ export async function syncSource(ctx: Ctx, source: SourceConfig, catalog: Catalo
         else if (['duplicates', 'existing-offer', 'existing-proposal'].includes(reason))
           outcome = 'duplicate';
         else if (
-          ['fetch-failed', 'http-429', 'http-408', 'empty-text', 'llm-skip:unavailable'].includes(
-            reason,
-          ) ||
+          [
+            'fetch-failed',
+            'http-429',
+            'http-408',
+            'empty-text',
+            'llm-skip:unavailable',
+            'agent-audit-unavailable',
+          ].includes(reason) ||
           /^http-5/.test(reason)
         )
           outcome = 'retry';

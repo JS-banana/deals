@@ -7,7 +7,7 @@ import {
   productSchema,
 } from '@deals/core';
 import { type Db, listDeals, listEvents, products, proposals } from '@deals/db';
-import { endNotice, supportsCardClaim, supportsScopedClaim } from './agent-evidence.ts';
+import { endNotice, missingScopedClaims, scopedFields } from './agent-evidence.ts';
 import { exactProduct, type IdentityProduct, verifyIdentity } from './agent-identity.ts';
 import { isSameOfferFacts, matchOffers, type OfferRecord } from './agent-offer-match.ts';
 import {
@@ -30,7 +30,6 @@ import { hostOf, isSharedHost, slugify } from './upstream.ts';
 import { bump, type Stats, sha256 } from './util.ts';
 import {
   checkDates,
-  fold,
   hasLabel,
   missingMerchantEvidence,
   pickEvent,
@@ -118,30 +117,6 @@ interface ReviewContext {
 }
 const localized = (zh: string) => ({ zh, en: '' });
 const maybeLocalized = (zh: string | null) => (zh === null ? null : localized(zh));
-// Each commercially sensitive field needs its own scoped merchant evidence. Unknown/false
-// values are not promoted to positive assertions. Global terms may need human confirmation.
-const scopedFields = [
-  'priceAmount',
-  'originalAmount',
-  'discountAmount',
-  'discountPercent',
-  'estimatedValue',
-  'code',
-  'startsOn',
-  'endsOn',
-  'startsAt',
-  'endsAt',
-  'dateZone',
-  'benefitSummary',
-  'howToClaim',
-  'renewal',
-  'eligibility',
-  'billing',
-  'oneTime',
-  'existingUsers',
-  'noCode',
-  'terms',
-] as const;
 const social = (host: string) =>
   /(^|\.)(reddit\.com|redd\.it|news\.ycombinator\.com|x\.com|twitter\.com|t\.co)$/.test(host);
 
@@ -290,31 +265,9 @@ export async function reviewAgentProposal(
   const scope = row.merchantPlan ?? product.name;
   const merchant = { url: page.url, text: page.text };
   const gaps = missingMerchantEvidence(d, [], kept, merchant);
-  const clauses = new Set(page.text.split(/[\r\n\t|｜;；•‧·]/u).map((s) => fold(s).toLowerCase()));
-  for (const field of scopedFields) {
-    const value = d[field];
-    if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
-    if (
-      !kept.some((e, i) => {
-        if (e.field !== field) return false;
-        const hit = blocks?.fields[i];
-        if (hit?.location === 'other_block' || hit?.location === 'ambiguous_sku') return false;
-        if (supportsScopedClaim(d, e, scope, product.name, clauses, merchant)) return true;
-        // A literal field sentence inside the unique, labelled SKU card inherits its title.
-        // It still has to pass the regular currency/role/eligibility checks, never a bare amount.
-        return (
-          hit?.location === 'sku_block' &&
-          hit.matchedBlocks === 1 &&
-          !hit.alsoUnscoped &&
-          hit.element !== 's' &&
-          hit.element !== 'del' &&
-          supportsCardClaim(d, e, merchant)
-        );
-      })
-    ) {
-      if (!gaps.includes(field)) gaps.push(field);
-      notes.push(`缺少同一方案的字段引文：${field}`);
-    }
+  for (const field of missingScopedClaims(d, kept, scope, product.name, merchant, blocks)) {
+    if (!gaps.includes(field)) gaps.push(field);
+    notes.push(`缺少同一方案的字段引文：${field}`);
   }
   // Do not assign a pass to a fabricated amount simply because another offer has that number.
   const stripped = stripUnverified(d, page.text);

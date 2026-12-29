@@ -14,6 +14,7 @@ import {
 } from '@deals/core';
 import { type AuditInputs, type Evidence, inArray, proposals, type SignalTrace } from '@deals/db';
 import { z } from 'zod';
+import { missingScopedClaims, recoverCardEvidence, relatedCoverage } from './agent-evidence.ts';
 import { compareCandidatePages } from './agent-evidence-preflight.ts';
 import { verifyIdentity } from './agent-identity.ts';
 import { locateBlocks } from './evidence-blocks.ts';
@@ -196,6 +197,7 @@ export async function extractCandidate(
     event?: string;
     renewal?: DealView;
     trace?: SignalTrace;
+    autonomous?: boolean;
     identity?: Array<{ authorityUrl: string; linkUrl: string }>;
     related?: { url: string; role: 'campaign' | 'alternate' };
     routePreview?: { signalId: number | null; selectedIndex: number };
@@ -213,6 +215,7 @@ export async function extractCandidate(
   }
 
   const trace = input.trace;
+  const autonomous = !!(trace && input.autonomous && !input.curated && !renewal);
   const origin = new URL(merchantUrl).origin;
   const pair =
     input.related &&
@@ -256,7 +259,21 @@ export async function extractCandidate(
       ) {
         related = extra;
         trace.details.route = 'compared';
-      } else trace.details.route = 'incomplete';
+      } else {
+        trace.details.route = 'incomplete';
+        // A temporary campaign outage must not become a permanent evidence hold.
+        if (
+          autonomous &&
+          (extra.status === null ||
+            extra.status === 408 ||
+            extra.status === 429 ||
+            extra.status >= 500)
+        )
+          return {
+            status: 'retry',
+            reason: extra.status ? `http-${extra.status}` : 'fetch-failed',
+          };
+      }
     }
   }
   if (trace) trace.stage = 'extract';
@@ -274,7 +291,11 @@ export async function extractCandidate(
     { url: sourceRef, text: upstreamText },
   ];
   const request = {
-    system: extractSystem(Boolean(input.curated)),
+    system:
+      extractSystem(Boolean(input.curated)) +
+      (autonomous
+        ? '\nFor each commercial field including terms, quote the complete original clause naming this SKU or the exact line within its own card. Never infer that a site-wide banner covers a particular edition.'
+        : ''),
     user:
       extractUser(
         day,
@@ -367,6 +388,8 @@ export async function extractCandidate(
   const sourceText = sources.map((s) => s.text).join('\n');
   const notes: string[] = [];
   if (input.related && !related) notes.push('第二候选页未完成独立核对');
+  if (autonomous && related?.unsupportedStructure) notes.push('不支持的活动页面结构');
+  if (autonomous && new URL(page.url).origin !== origin) notes.push('商家页跨域跳转，身份未确认');
   if (page.unsupportedStructure) notes.push('不支持的商家页面结构');
   if (page.text.length > LLM_TEXT_CHARS || (related && related.text.length > 20000))
     notes.push('商家快照超出完整审校上下文');
@@ -405,9 +428,9 @@ export async function extractCandidate(
       };
   }
   if (
-    input.trustedHosts &&
+    (autonomous || input.trustedHosts) &&
     !authority &&
-    !isTrustedHost(pageHost, input.trustedHosts) &&
+    !isTrustedHost(pageHost, input.trustedHosts ?? []) &&
     !(input.curated && pageHost !== null && pageHost === host)
   )
     notes.push('商家域名尚未经独立确认');
@@ -533,6 +556,18 @@ export async function extractCandidate(
     return skip(changed ? 'existing-offer-change' : 'existing-offer');
   }
   const baseKey = `create:${event}:${slug}`;
+  if (autonomous && trace && !input.related && !notes.length && !dropped && confidence >= 0.8) {
+    const missing = missingMerchantEvidence(deal, [], kept, page).filter(
+      (field) => !kept.some((e) => e.field === field),
+    );
+    const recovered = recoverCardEvidence(deal, merchantPlan, page, missing);
+    if (recovered.length) {
+      kept.push(...recovered);
+      trace.details.recovered = true;
+      trace.details.recoveredFields = recovered.map((e) => e.field);
+      bump(ctx.stats, 'cardFieldsRecovered', recovered.length);
+    }
+  }
   const exactKey = `${baseKey}:${key}`;
   const prior = await ctx.db
     .select({
@@ -595,6 +630,24 @@ export async function extractCandidate(
   }
   deal.offerKey = key;
   const evidence: Evidence[] = kept;
+  const primary = kept.filter((e) => e.url === page.url);
+  const blocks =
+    page.structure && merchantPlan
+      ? locateBlocks(page.structure, merchantPlan, primary)
+      : undefined;
+  const scope = blocks?.fields.map(({ field, location, element }) => ({
+    field,
+    location,
+    element,
+  }));
+  if (autonomous && !input.related) {
+    if (!hasLabel(product.name, page.text)) notes.push('商家页缺少产品名称');
+    if (!merchantPlan) notes.push('缺少商家方案标识');
+    else {
+      const unbound = missingScopedClaims(deal, primary, merchantPlan, product.name, page, blocks);
+      if (unbound.length) notes.push(`缺少同一方案的字段引文：${unbound.join('、')}`);
+    }
+  }
   const reason = [
     renewal ? `精选优惠续期复查（原优惠 #${renewal.id}）` : `上游榜单新条目（${entry.section}）`,
     `商家页 ${page.url}`,
@@ -607,25 +660,14 @@ export async function extractCandidate(
     trace.details.gaps = gaps;
     trace.stage = 'review';
   }
-  const scope =
-    page.structure && merchantPlan
-      ? locateBlocks(
-          page.structure,
-          merchantPlan,
-          kept.filter((e) => e.url === page.url),
-        ).fields.map(({ field, location, element }) => ({ field, location, element }))
-      : undefined;
   let supplemental: AuditInputs['related'];
   if (related && pair && trace && related.hash) {
-    const alt = verifyEvidence(extraction.evidence, [related]).kept;
-    const missing = missingMerchantEvidence(deal, [], alt, related);
     supplemental = {
       role: pair.role,
       url: related.url,
       snapshotId: trace.relatedSnapshotId,
       hash: related.hash,
-      located: gaps.filter((f) => alt.some((e) => e.field === f)),
-      supported: gaps.filter((f) => !missing.includes(f)),
+      ...relatedCoverage(deal, gaps, extraction.evidence, related),
     };
     bump(ctx.stats, 'relatedFields', supplemental.supported.length);
   }
@@ -636,6 +678,7 @@ export async function extractCandidate(
       snapshotId,
       auditInputs: {
         merchantUrl: page.url,
+        ...(autonomous ? { autonomous: true as const } : {}),
         ...(merchantPlan ? { merchantPlan } : {}),
         ...(authority ? { authority } : {}),
         ...(scope ? { scope } : {}),
@@ -657,6 +700,7 @@ export async function extractCandidate(
     page.text,
     trace ? { trace, relatedText: related?.text } : undefined,
   );
+  if (trace?.details.agentHold) return skip(trace.details.agentHold.reason);
   return { status: 'proposal', filed };
 }
 

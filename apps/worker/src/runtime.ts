@@ -18,6 +18,7 @@ export interface Config {
   translate: LlmConfig;
   translateReview: boolean;
   review: LlmConfig;
+  agentAutonomousReview?: boolean;
   auto: {
     shadowOnly?: boolean;
     create: boolean;
@@ -72,6 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   return {
     review,
+    agentAutonomousReview: env.AGENT_AUTONOMOUS_REVIEW === 'true',
     ...(evalKey ? { evalKey } : {}),
     ...(env.TRIAGE_MODEL?.trim() ? { triageModel: env.TRIAGE_MODEL.trim() } : {}),
     auto: {

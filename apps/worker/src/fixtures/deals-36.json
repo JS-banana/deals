@@ -1,0 +1,269 @@
+{
+  "source": "https://github.com/JS-banana/deals/issues/36#issuecomment-8112828082",
+  "asOf": "2026-12-29T01:00:00Z",
+  "description": "12 段公开页面短摘录，非历史快照。claims 是待核对的假设，expected 是逐页字段规则输出，不表示优惠为真。跨域不取第二页。",
+  "cases": [
+    {
+      "name": "FSE Pro",
+      "plan": "FSE Pro",
+      "role": "plugin · one site",
+      "currency": null,
+      "caution": "公告点名插件并链接商品，涵盖续订。每月、三月、年付是支持会员选项。未见该插件可绑定的结账金额。",
+      "product": {
+        "url": "https://catchthemes.com/fse-pro-plugin/",
+        "text": "FSE PRO PLUGIN\nrenew your subscription"
+      },
+      "campaign": {
+        "url": "https://catchthemes.com/blog/celebrate-christmas-2026-new-year-2027/",
+        "text": "30% off\nhappyholiday\nIt starts Tuesday, December 22, 2026 and ends Tuesday, January 5, 2027.\nFSE Pro plugin\nlicense renewals\none site"
+      },
+      "claims": {
+        "discountPercent": 30,
+        "code": "happyholiday",
+        "startsOn": "2026-12-22",
+        "endsOn": "2027-01-05",
+        "eligibility": {
+          "zh": "含 FSE Pro 和许可续订，每份许可一个站点",
+          "en": ""
+        }
+      },
+      "quotes": {
+        "discountPercent": "30% off",
+        "code": "happyholiday",
+        "startsOn": "It starts Tuesday, December 22, 2026 and ends Tuesday, January 5, 2027.",
+        "endsOn": "It starts Tuesday, December 22, 2026 and ends Tuesday, January 5, 2027.",
+        "eligibility": "license renewals"
+      },
+      "expected": {
+        "sameOrigin": true,
+        "gaps": ["discountPercent", "code", "startsOn", "endsOn", "eligibility"],
+        "located": ["discountPercent", "code", "startsOn", "endsOn", "eligibility"],
+        "supported": ["discountPercent", "code", "startsOn", "endsOn", "eligibility"]
+      }
+    },
+    {
+      "name": "DEVONthink",
+      "plan": "Standard",
+      "role": "new license · two seats",
+      "currency": "USD",
+      "caution": "公告链接产品族，未逐一列出 Standard、Pro、Server。价格页显示 Standard 新购与 Pro 加座、Pro 延长更新期均有 $99。商家明确排除延长更新期。不得倒算实付。",
+      "product": {
+        "url": "https://www.devontechnologies.com/apps/devonthink",
+        "text": "DEVONthink\nStandard$99\nPro$199\nServer$499\ntwo seats and one year of updates"
+      },
+      "campaign": {
+        "url": "https://www.devontechnologies.com/promotions/winterfest",
+        "text": "WINTERFEST2026\n25% off\nDec 23rd, 2026 – Jan 20th, 2027\n9 a.m. UTC\n6 p.m.\nused for purchasing additional seats and upgrades\nnot for extensions"
+      },
+      "claims": {
+        "originalAmount": 99,
+        "discountPercent": 25,
+        "code": "WINTERFEST2026",
+        "startsOn": "2026-12-23",
+        "endsOn": "2027-01-20",
+        "startsAt": "2026-12-23T09:00:00Z",
+        "endsAt": "2027-01-20T18:00:00Z",
+        "eligibility": {
+          "zh": "新购、加座、升级可用，更新期延长排除，不能叠加教育等其他优惠",
+          "en": ""
+        },
+        "dateZone": "UTC",
+        "existingUsers": true
+      },
+      "quotes": {
+        "originalAmount": "Standard$99",
+        "discountPercent": "25% off",
+        "code": "WINTERFEST2026",
+        "startsOn": "Dec 23rd, 2026 – Jan 20th, 2027",
+        "endsOn": "Dec 23rd, 2026 – Jan 20th, 2027",
+        "startsAt": "9 a.m. UTC",
+        "endsAt": "6 p.m.",
+        "eligibility": "not for extensions",
+        "dateZone": "UTC",
+        "existingUsers": "additional seats and upgrades"
+      },
+      "expected": {
+        "sameOrigin": true,
+        "gaps": [
+          "originalAmount",
+          "discountPercent",
+          "code",
+          "startsOn",
+          "endsOn",
+          "startsAt",
+          "endsAt",
+          "eligibility",
+          "dateZone",
+          "existingUsers"
+        ],
+        "located": [
+          "discountPercent",
+          "code",
+          "startsOn",
+          "endsOn",
+          "startsAt",
+          "endsAt",
+          "eligibility",
+          "dateZone",
+          "existingUsers"
+        ],
+        "supported": ["discountPercent", "code", "startsOn", "endsOn", "eligibility", "dateZone"]
+      }
+    },
+    {
+      "name": "JoomUnited Developer Bundle",
+      "plan": "WordPress Developer Bundle",
+      "role": "WordPress · unlimited sites · year of updates",
+      "currency": "USD",
+      "caution": "自营条款包含套餐，并单列 WordPress 与 Joomla 链接。199$ 是套餐页标价，421$ 是比较值，未证实是该 SKU 前价。常规续订 20% 不与活动相加。",
+      "product": {
+        "url": "https://www.joomunited.com/wordpress-developer-bundle",
+        "text": "WordPress Developer Bundle\n199$\nInstead of 421$\n20% OFF!\nNo recurring billing\nONE YEAR UPDATE + SUPPORT"
+      },
+      "campaign": {
+        "url": "https://www.joomunited.com/news/christmas-new-year-sale-2026",
+        "text": "December 21, 2026 – January 2, 2027\nJUXMAS\n30% OFF all memberships, bundles, upgrades, and renewals.\nWordPress developer bundle\nJoomla developer bundle\nCHRISTMAS"
+      },
+      "claims": {
+        "originalAmount": 199,
+        "discountPercent": 30,
+        "code": "JUXMAS",
+        "startsOn": "2026-12-21",
+        "endsOn": "2027-01-02",
+        "eligibility": {
+          "zh": "包括升级、套装及续订，目标为 WordPress 包",
+          "en": ""
+        },
+        "renewal": {
+          "zh": "无自动续费，常规续订优惠与本活动分开",
+          "en": ""
+        }
+      },
+      "quotes": {
+        "originalAmount": "199$",
+        "discountPercent": "30% OFF all memberships, bundles, upgrades, and renewals.",
+        "code": "JUXMAS",
+        "startsOn": "December 21, 2026 – January 2, 2027",
+        "endsOn": "December 21, 2026 – January 2, 2027",
+        "eligibility": "30% OFF all memberships, bundles, upgrades, and renewals.",
+        "renewal": "No recurring billing"
+      },
+      "expected": {
+        "sameOrigin": true,
+        "gaps": ["originalAmount", "discountPercent", "code", "startsOn", "endsOn", "eligibility"],
+        "located": ["discountPercent", "code", "startsOn", "endsOn", "eligibility"],
+        "supported": ["discountPercent", "code", "startsOn", "endsOn", "eligibility"]
+      }
+    },
+    {
+      "name": "GoStudio AI Lite",
+      "plan": "Lite",
+      "role": "first year · selected countries",
+      "currency": null,
+      "caution": "活动明确覆盖 Lite 年付，限部分国家、每订阅首次付款一次。定价页仅取到月付 $4.90。活动入口转登录页。旧黑五的 $34.99 不可迁移。",
+      "product": {
+        "url": "https://www.gostudio.ai/pricing",
+        "text": "Lite\nBilled monthly\n$4.90\n80 credits/month"
+      },
+      "campaign": {
+        "url": "https://www.gostudio.ai/product-updates/christmas-sale-2026",
+        "text": "30% off\nall yearly plans (Lite through Ultra Max)\nNo code to type\nfirst month or first year\nregular price\nselected countries only"
+      },
+      "claims": {
+        "discountPercent": 30,
+        "noCode": true,
+        "billing": "first_year",
+        "eligibility": {
+          "zh": "限部分国家，每个订阅一次。年付含 Lite，月付须超过 1000 credits",
+          "en": ""
+        },
+        "renewal": {
+          "zh": "首期后恢复常规价格",
+          "en": ""
+        }
+      },
+      "quotes": {
+        "discountPercent": "30% off",
+        "noCode": "No code to type",
+        "billing": "first month or first year",
+        "eligibility": "selected countries only",
+        "renewal": "regular price"
+      },
+      "expected": {
+        "sameOrigin": true,
+        "gaps": ["discountPercent", "noCode", "billing", "eligibility", "renewal"],
+        "located": ["discountPercent", "noCode", "billing", "eligibility", "renewal"],
+        "supported": ["discountPercent", "noCode", "eligibility", "renewal"]
+      }
+    },
+    {
+      "name": "Vectorize 2",
+      "plan": "Vectorize 2",
+      "role": "DE · EUR · app 6778937373",
+      "currency": "EUR",
+      "caution": "公告 Vectorize 所在行链接的 App ID 正确，但跟随通用链接落入美区。德区同页出现 12/27 与 1/1 两版，均未在该句写年份。不得把美区 USD 当成德区 EUR。",
+      "product": {
+        "url": "https://apps.apple.com/de/app/vectorize-2/id6778937373",
+        "text": "Vectorize 2\n9,99 €\nSynium Software GmbH\n50 % günstiger bis 1. Januar"
+      },
+      "campaign": {
+        "url": "https://www.syniumsoftware.com/de/news/holiday-sale-50-percent-off-all-apps",
+        "text": "Vectorize\n19,99\nRabatt von 50 %\nbis zum 1. Januar\nVectorAI\nSynium Software GmbH\n9,99 €"
+      },
+      "claims": {
+        "priceAmount": 9.99,
+        "discountPercent": 50,
+        "endsOn": "2027-01-01"
+      },
+      "quotes": {
+        "priceAmount": "9,99 €",
+        "discountPercent": "Rabatt von 50 %",
+        "endsOn": "bis zum 1. Januar"
+      },
+      "expected": {
+        "sameOrigin": false,
+        "gaps": ["priceAmount", "discountPercent", "endsOn"],
+        "located": [],
+        "supported": []
+      }
+    },
+    {
+      "name": "Tech Contracts Academy",
+      "plan": "AI Contracts: 100 Days Access",
+      "role": "public on-demand · single · 100 days",
+      "currency": "USD",
+      "caution": "公告直达课程，单课 100 天、组合包 130 天。前 100 笔指购买次数，无法从文案确认名额余量。12/21 再次公告没有取消上限。",
+      "product": {
+        "url": "https://courses.techcontracts.com/p/artificial-intelligence-contracts-drafting-and-negotiating12",
+        "text": "Artificial Intelligence Contracts: Drafting and Negotiating\nAI Contracts: 100 Days Access\n$299\nTech Contracts Academy\n130 days"
+      },
+      "campaign": {
+        "url": "https://www.techcontracts.com/2026/12/01/year-end-sale-10-off-school-wide-for-first-100-purchases-by-12-31-2026-coupon-code/",
+        "text": "save 10%\nYEAREND10W\nby December 31, 2026\npublic on-demand courses\nfirst 100 purchases\nAI Contracts: Drafting & Negotiating\n100 days"
+      },
+      "claims": {
+        "originalAmount": 299,
+        "discountPercent": 10,
+        "code": "YEAREND10W",
+        "endsOn": "2026-12-31",
+        "eligibility": {
+          "zh": "限公开点播课，截止日前前 100 笔购买，每笔仅一项优惠",
+          "en": ""
+        }
+      },
+      "quotes": {
+        "originalAmount": "$299",
+        "discountPercent": "save 10%",
+        "code": "YEAREND10W",
+        "endsOn": "by December 31, 2026",
+        "eligibility": "first 100 purchases"
+      },
+      "expected": {
+        "sameOrigin": false,
+        "gaps": ["originalAmount", "discountPercent", "code", "endsOn", "eligibility"],
+        "located": [],
+        "supported": []
+      }
+    }
+  ]
+}

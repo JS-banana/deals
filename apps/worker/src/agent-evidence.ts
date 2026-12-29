@@ -1,6 +1,31 @@
 import type { Deal } from '@deals/core';
 import type { Evidence } from '@deals/db';
-import { fold, hasLabel, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
+import type { locateBlocks } from './evidence-blocks.ts';
+import type { Page } from './fetcher.ts';
+import {
+  fold,
+  hasLabel,
+  missingMerchantEvidence,
+  statesOfferEnded,
+  verifyEvidence,
+} from './verify.ts';
+
+/** Diagnostic only. A separate campaign never supplies the merchant's approval evidence. */
+export function relatedCoverage(
+  deal: Deal,
+  gaps: string[],
+  quotes: Pick<Evidence, 'field' | 'quote'>[],
+  related: Pick<Page, 'url' | 'text'>,
+) {
+  if (new URL(deal.merchantUrl).origin !== new URL(related.url).origin)
+    return { located: [], supported: [] };
+  const alt = verifyEvidence(quotes, [related]).kept;
+  const missing = missingMerchantEvidence(deal, [], alt, related);
+  return {
+    located: gaps.filter((f) => alt.some((e) => e.field === f)),
+    supported: gaps.filter((f) => !missing.includes(f)),
+  };
+}
 
 // For structured claims prefer a narrow, explicit statement to inferring a field from
 // a keyword anywhere on the card. Free-form terms still need the independent reviewer.
@@ -102,6 +127,52 @@ export function supportsCardClaim(deal: Deal, e: Evidence, page: { url: string; 
   );
 }
 
+/** Complete a missing citation without editing the proposed value. */
+export function recoverCardEvidence(
+  deal: Deal,
+  label: string,
+  page: Page,
+  missing: string[],
+): Evidence[] {
+  if (
+    !page.structure ||
+    !label ||
+    page.unsupportedStructure ||
+    page.error ||
+    page.status !== 200 ||
+    page.url !== deal.merchantUrl ||
+    endNotice(page.text, label)
+  )
+    return [];
+  const { blocks, units } = page.structure;
+  const targets = blocks.flatMap((b, i) => (b.label === label ? [i] : []));
+  if (targets.length !== 1) return [];
+  const card = units.filter((u) => u.block === targets[0]);
+  if (card.length > 48) return [];
+  const lines = page.text.split('\n');
+  const recovered: Evidence[] = [];
+  // Require one explicit amount or percentage. Never infer codes, dates or entitlement.
+  for (const field of missing) {
+    if (field !== 'priceAmount' && field !== 'discountPercent') continue;
+    const candidates = card.filter((u) =>
+      (field === 'priceAmount' ? /[$€£¥]|\b(?:USD|EUR|GBP|CNY|JPY)\b/i : /%|percent/i).test(u.text),
+    );
+    const unit = candidates[0];
+    if (
+      !unit ||
+      candidates.length !== 1 ||
+      unit.text.length > 200 ||
+      !['p', 'li', 'td', 'dd'].includes(unit.tag) ||
+      units.some((u) => u !== unit && u.text === unit.text) ||
+      lines.filter((line) => line === unit.text).length !== 1
+    )
+      continue;
+    const claim = { field, url: page.url, quote: unit.text };
+    if (supportsCardClaim(deal, claim, page)) recovered.push(claim);
+  }
+  return recovered;
+}
+
 export function supportsScopedClaim(
   deal: Deal,
   evidence: Evidence,
@@ -124,6 +195,70 @@ export function supportsScopedClaim(
     supportsClaim(deal, evidence.field, fact) &&
     !missingMerchantEvidence(deal, [], [evidence], page).includes(evidence.field)
   );
+}
+
+// Each commercially sensitive field needs its own scoped merchant evidence. Unknown/false
+// values are not promoted to positive assertions. Global terms do not establish SKU applicability.
+export const scopedFields = [
+  'priceAmount',
+  'originalAmount',
+  'discountAmount',
+  'discountPercent',
+  'estimatedValue',
+  'code',
+  'startsOn',
+  'endsOn',
+  'startsAt',
+  'endsAt',
+  'dateZone',
+  'benefitSummary',
+  'howToClaim',
+  'renewal',
+  'eligibility',
+  'billing',
+  'oneTime',
+  'existingUsers',
+  'noCode',
+  'terms',
+] as const;
+
+export function missingScopedClaims(
+  d: Deal,
+  kept: Evidence[],
+  scope: string,
+  productName: string,
+  merchant: { url: string; text: string },
+  blocks?: ReturnType<typeof locateBlocks>,
+) {
+  const missing: string[] = [];
+  const clauses = new Set(
+    merchant.text.split(/[\r\n\t|｜;；•‧·]/u).map((s) => fold(s).toLowerCase()),
+  );
+  for (const field of scopedFields) {
+    const value = d[field];
+    if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
+    if (
+      !kept.some((e, i) => {
+        if (e.field !== field) return false;
+        const hit = blocks?.fields[i];
+        if (hit?.location === 'other_block' || hit?.location === 'ambiguous_sku') return false;
+        if (supportsScopedClaim(d, e, scope, productName, clauses, merchant)) return true;
+        // A literal field sentence inside the unique, labelled SKU card inherits its title.
+        // It still has to pass the regular currency/role/eligibility checks, never a bare amount.
+        return (
+          hit?.location === 'sku_block' &&
+          hit.matchedBlocks === 1 &&
+          !hit.alsoUnscoped &&
+          hit.element !== 's' &&
+          hit.element !== 'del' &&
+          supportsCardClaim(d, e, merchant)
+        );
+      })
+    ) {
+      missing.push(field);
+    }
+  }
+  return missing;
 }
 
 export function endNotice(text: string, scope: string | null) {
