@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { endNotice } from './agent-evidence.ts';
 import { LlmQuotaError, zodParse } from './llm.ts';
 import { AGENT_AUDIT_CHECKS, AUDIT_SYSTEM, auditUser } from './prompts.ts';
+import { confirmedCadence } from './renewal-choice.ts';
 import { type Config, type Ctx, today } from './runtime.ts';
 import { errorMessage } from './util.ts';
 import {
@@ -115,6 +116,7 @@ function assessProposal(
     candidate.changes,
     candidate.evidence,
     merchant,
+    candidate.auditInputs.priceBinding,
   );
   const issues = [...(audit?.issues ?? []), ...notes];
   const scopeConflict = candidate.auditInputs.scope?.some(
@@ -139,6 +141,13 @@ function assessProposal(
   // Apply the same hold to initial review, replay and automatic rejection.
   const deal = candidate.payload.deal;
   const contracts = candidate.changes.filter(({ field }) => {
+    if (
+      field === 'renewal' &&
+      candidate.auditInputs.autonomous &&
+      candidate.auditInputs.merchantUrl === deal.merchantUrl &&
+      confirmedCadence(candidate.payload, candidate.changes, candidate.evidence, pageText)
+    )
+      return false;
     if (field === 'renewal' || field === 'eligibility') return true;
     if (field !== 'terms') return false;
     return !candidate.evidence.some(

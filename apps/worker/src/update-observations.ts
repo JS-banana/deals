@@ -19,6 +19,7 @@ import {
   toDeal,
   updateObservations,
 } from '@deals/db';
+import { isCadence } from './renewal-choice.ts';
 import { sha256 } from './util.ts';
 
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
@@ -35,21 +36,6 @@ type Snapshot = Pick<
   typeof pageSnapshots.$inferSelect,
   'url' | 'contentHash' | 'text' | 'error' | 'httpStatus'
 >;
-
-// A deliberately small, bilingual vocabulary. A sentence with an extra price, negation,
-// eligibility, auto-renewal promise, etc. must not match. The merchant must state the choice.
-const cadenceQuote =
-  'You can also choose how often your subscription is renewed: once a month or once a year.';
-const cadenceZh = new Set([
-  '订阅按月或按年续订。',
-  '订阅按所选周期每月或每年续订。',
-  '订阅可选择每月或每年续订。',
-]);
-const cadenceEn = new Set([
-  'The subscription renews monthly or annually.',
-  'The subscription renews monthly or annually, depending on the selected billing period.',
-  'Choose whether to renew your subscription monthly or annually.',
-]);
 
 /** Stable object keys; arrays retain order unless the caller explicitly treats them as a set. */
 function stable(value: unknown): string {
@@ -68,7 +54,11 @@ export function baseDeal(draft: RecheckDraft) {
 }
 
 /** Return no identity unless every proposed field has direct, unchanged merchant evidence. */
-function updateIdentity(draft: RecheckDraft, snapshot: Snapshot, fieldOnly: boolean) {
+function updateIdentity(
+  draft: RecheckDraft,
+  snapshot: Snapshot,
+  mode: 'full' | 'fields' | 'request',
+) {
   const { shadowDecision: decision, auditInputs, payload } = draft;
   if (
     decision.action !== 'manual_review' ||
@@ -128,34 +118,27 @@ function updateIdentity(draft: RecheckDraft, snapshot: Snapshot, fieldOnly: bool
     if (scoped.includes(null)) return null;
     const after = change.after;
     const cadence =
-      change.field === 'renewal' &&
-      quotes.length === 1 &&
-      quotes[0] === cadenceQuote &&
-      !!after &&
-      typeof after === 'object' &&
-      'zh' in after &&
-      typeof after.zh === 'string' &&
-      cadenceZh.has(after.zh) &&
-      'en' in after &&
-      typeof after.en === 'string' &&
-      cadenceEn.has(after.en);
+      change.field === 'renewal' && quotes.length === 1 && isCadence(after, quotes[0]);
     facts.push({
       field: change.field,
       after: cadence ? { cadenceChoice: ['month', 'year'] } : after,
       scoped,
     });
   }
-  const evidence = fieldOnly
-    ? []
-    : draft.evidence.map((e) => {
-        const scope = scopeQuote(e.quote);
-        return scope && e.url === draft.sourceRef ? { field: e.field, url: e.url, ...scope } : null;
-      });
+  const evidence =
+    mode === 'fields'
+      ? []
+      : draft.evidence.map((e) => {
+          const scope = scopeQuote(e.quote);
+          return scope && e.url === draft.sourceRef
+            ? { field: e.field, url: e.url, ...scope }
+            : null;
+        });
   if (evidence.includes(null)) return null;
   return stable({
     evidence,
-    confidence: fieldOnly ? undefined : Math.fround(draft.confidence),
-    summary: fieldOnly ? undefined : decision.summary,
+    confidence: mode !== 'full' ? undefined : Math.fround(draft.confidence),
+    summary: mode !== 'full' ? undefined : decision.summary,
     product: payload.product,
     event: payload.event,
     baseline: baseDeal(draft),
@@ -163,15 +146,36 @@ function updateIdentity(draft: RecheckDraft, snapshot: Snapshot, fieldOnly: bool
     sourceRef: draft.sourceRef,
     auditInputs,
     action: decision.action,
-    score: decision.score,
+    score: mode === 'request' ? undefined : decision.score,
     verified: decision.verified,
     issues: [...decision.issues].sort(),
   });
 }
 
-export const provenUpdate = (d: RecheckDraft, s: Snapshot) => updateIdentity(d, s, false);
+export const provenUpdate = (d: RecheckDraft, s: Snapshot) => updateIdentity(d, s, 'full');
 /** Reporting only; equal change facts do NOT establish equal proposals. */
-export const sameFieldFacts = (d: RecheckDraft, s: Snapshot) => updateIdentity(d, s, true);
+export const sameFieldFacts = (d: RecheckDraft, s: Snapshot) => updateIdentity(d, s, 'fields');
+
+// Identical, independently audited requests can have different prose summaries.
+// This key only routes a new observation, never closes or approves a draft.
+export function repeatRequest(d: RecheckDraft, s: Snapshot) {
+  const decision = d.shadowDecision;
+  if (
+    decision.action !== 'manual_review' ||
+    (decision.score ?? 0) < 85 ||
+    (d.confidence ?? 0) < 0.8 ||
+    decision.checks ||
+    d.auditInputs.related ||
+    d.auditInputs.sourceTrust ||
+    !decision.issues.length ||
+    !decision.issues.every((issue) =>
+      /^(?:缺少对应商家原文|条款变更需人工核对)：[a-zA-Z]+(?:、[a-zA-Z]+)*$/.test(issue),
+    )
+  )
+    return null;
+  const ordered = [...d.evidence].sort((a, b) => stable(a).localeCompare(stable(b)));
+  return updateIdentity({ ...d, evidence: ordered }, s, 'request');
+}
 
 /**
  * Only the persistence phase is serialized. New pages have already been independently audited.
@@ -209,6 +213,7 @@ export async function reconcileRecheck(
   )}`;
   const identity = provenUpdate(draft, snapshot);
   if (identity === null) return { observed: false, key };
+  const request = repeatRequest(draft, snapshot);
   const rows = await tx
     .select({ proposal: proposals, snapshot: pageSnapshots })
     .from(proposals)
@@ -230,17 +235,19 @@ export async function reconcileRecheck(
       p.reviewNote ||
       !p.payload ||
       !p.auditInputs ||
-      !p.shadowDecision ||
-      provenUpdate(
-        {
-          ...p,
-          sourceRef: p.sourceRef,
-          payload: p.payload,
-          auditInputs: p.auditInputs,
-          shadowDecision: p.shadowDecision,
-        },
-        old,
-      ) !== identity
+      !p.shadowDecision
+    )
+      continue;
+    const prior = {
+      ...p,
+      sourceRef: p.sourceRef,
+      payload: p.payload,
+      auditInputs: p.auditInputs,
+      shadowDecision: p.shadowDecision,
+    };
+    if (
+      provenUpdate(prior, old) !== identity &&
+      (!request || repeatRequest(prior, old) !== request)
     )
       continue;
     const [current] = await tx

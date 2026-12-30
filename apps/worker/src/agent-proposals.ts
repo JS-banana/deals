@@ -24,6 +24,7 @@ import { locateBlocks } from './evidence-blocks.ts';
 import { offerKeyFor } from './extract.ts';
 import { createFetcher, type Fetcher } from './fetcher.ts';
 import { createLlm, type Llm } from './llm.ts';
+import { bindPrices } from './offer-facts.ts';
 import { type Config, forEvaluation, type Runtime } from './runtime.ts';
 import { httpsLink } from './sources/types.ts';
 import { hostOf, isSharedHost, slugify } from './upstream.ts';
@@ -264,8 +265,18 @@ export async function reviewAgentProposal(
   if (!row.merchantPlan) notes.push('缺少明确商家方案标识；无命名档位时请核对商品原文范围');
   const scope = row.merchantPlan ?? product.name;
   const merchant = { url: page.url, text: page.text };
-  const gaps = missingMerchantEvidence(d, [], kept, merchant);
-  for (const field of missingScopedClaims(d, kept, scope, product.name, merchant, blocks)) {
+  const binding = bindPrices(d, page, scope);
+  if (binding) candidate.auditInputs.priceBinding = binding;
+  const gaps = missingMerchantEvidence(d, [], kept, merchant, binding);
+  for (const field of missingScopedClaims(
+    d,
+    kept,
+    scope,
+    product.name,
+    merchant,
+    blocks,
+    binding,
+  )) {
     if (!gaps.includes(field)) gaps.push(field);
     notes.push(`缺少同一方案的字段引文：${field}`);
   }

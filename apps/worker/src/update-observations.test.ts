@@ -21,7 +21,7 @@ import { checkDeal } from './recheck.ts';
 import { reviewProposal } from './review-proposal.ts';
 import { type Ctx, loadConfig } from './runtime.ts';
 import { sourceHash } from './translate.ts';
-import { provenUpdate, type RecheckDraft } from './update-observations.ts';
+import { provenUpdate, type RecheckDraft, repeatRequest } from './update-observations.ts';
 
 const quote =
   'You can also choose how often your subscription is renewed: once a month or once a year.';
@@ -172,6 +172,21 @@ it('matches the three bilingual #986 diffs with unchanged scoped evidence, not a
     edit(d);
     expect(provenUpdate(d, snapshot)).not.toBe(id);
   }
+});
+
+it('keeps separate audit scores and summaries without duplicating the same blocked request', () => {
+  const first = draft(),
+    second = draft(1);
+  first.shadowDecision.issues = ['条款变更需人工核对：renewal'];
+  second.shadowDecision = { ...first.shadowDecision, score: 89, summary: 'another explanation' };
+  second.confidence = 0.86;
+  const key = repeatRequest(first, snapshot);
+  expect(key).not.toBeNull();
+  expect(repeatRequest(second, snapshot)).toBe(key);
+  expect(provenUpdate(first, snapshot)).not.toBe(provenUpdate(second, snapshot));
+  expect(repeatRequest(second, { ...snapshot, text: `Team. ${snapshot.text}` })).not.toBe(key);
+  second.shadowDecision.issues.push('价格不一致');
+  expect(repeatRequest(second, snapshot)).toBeNull();
 });
 
 const connection = process.env.REVIEW_TEST_DATABASE_URL;

@@ -1,7 +1,8 @@
 import type { Deal } from '@deals/core';
-import type { Evidence } from '@deals/db';
+import type { AuditInputs, Evidence } from '@deals/db';
 import type { locateBlocks } from './evidence-blocks.ts';
 import type { Page } from './fetcher.ts';
+import { boundField } from './offer-facts.ts';
 import {
   fold,
   hasLabel,
@@ -242,6 +243,7 @@ export function missingScopedClaims(
   productName: string,
   merchant: Pick<Page, 'url' | 'text' | 'structure'>,
   blocks?: ReturnType<typeof locateBlocks>,
+  binding?: AuditInputs['priceBinding'],
 ) {
   const missing: string[] = [];
   // A quoted price may omit an adjacent billing qualifier in the same card.
@@ -265,6 +267,7 @@ export function missingScopedClaims(
         if (e.field !== field) return false;
         const hit = blocks?.fields[i];
         if (hit?.location === 'other_block' || hit?.location === 'ambiguous_sku') return false;
+        if (binding?.label === scope && boundField(d, e, merchant.text, binding)) return true;
         if (supportsScopedClaim(d, e, scope, productName, clauses, merchant)) return true;
         // A literal field sentence inside the unique, labelled SKU card inherits its title.
         // It still has to pass the regular currency/role/eligibility checks, never a bare amount.

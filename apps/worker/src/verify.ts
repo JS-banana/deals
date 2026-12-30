@@ -1,5 +1,6 @@
 import { calendarDay, currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
-import type { Evidence, FieldChange } from '@deals/db';
+import type { AuditInputs, Evidence, FieldChange } from '@deals/db';
+import { boundField, includesFirstTerm } from './offer-facts.ts';
 import { matchesProgram, trialFacts } from './programs.ts';
 import { freeEligibility, freeUpgrade, isSlashtypeCampaign, lifetimeRecord } from './slashtype.ts';
 
@@ -873,6 +874,8 @@ function sourceSupports(deal: Deal, evidence: Evidence, text: string, lines: Set
       )
     );
   if (field === 'billing' || (field === 'oneTime' && deal.oneTime)) {
+    if (field === 'billing' && lines.has(evidence.quote) && includesFirstTerm(deal, evidence.quote))
+      return true;
     const month = /\bmonth(?:ly)?\b|\/mo\b|月付|每月/i.test(quote);
     const year = /(?<!new )\b(?:annual(?:ly)?|year(?:ly)?)\b|\/yr\b|年付|每年/i.test(quote);
     const once =
@@ -967,6 +970,7 @@ export function missingMerchantEvidence(
   changes: FieldChange[],
   evidence: Evidence[],
   page: Source,
+  binding?: AuditInputs['priceBinding'],
 ): string[] {
   const { kept } = verifyEvidence(
     evidence.filter((e) => e.url === page.url),
@@ -1026,6 +1030,7 @@ export function missingMerchantEvidence(
     (field) =>
       !kept.some((e) => {
         if (e.field !== field) return false;
+        if (boundField(deal, e, page.text, binding)) return true;
         if (
           (field === 'benefitSummary' ||
             (field === 'estimatedValue' &&

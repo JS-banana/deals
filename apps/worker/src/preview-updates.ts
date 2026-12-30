@@ -16,7 +16,7 @@ import {
 } from '@deals/db';
 import { staleReason } from './close-stale.ts';
 import type { Job } from './runtime.ts';
-import { baseDeal, provenUpdate, sameFieldFacts } from './update-observations.ts';
+import { baseDeal, provenUpdate, repeatRequest, sameFieldFacts } from './update-observations.ts';
 import { bump } from './util.ts';
 
 type Proposal = typeof proposals.$inferSelect;
@@ -26,6 +26,7 @@ type Entry = { p: Proposal; snapshot: Parameters<typeof provenUpdate>[1] | null 
 /** Evidence report only. Deliberately does not infer contradiction from unequal free text. */
 export function classifyUpdates(rows: Entry[], current: Target, now: Date) {
   const identities = new Map<string, number[]>();
+  const requests = new Map<string, number[]>();
   const fieldIds = new Map<string, number[]>();
   const values = new Map<string, unknown[]>();
   const expired: number[] = [];
@@ -56,6 +57,8 @@ export function classifyUpdates(rows: Entry[], current: Target, now: Date) {
     )
       continue;
     const factId = sameFieldFacts(draft, snapshot);
+    const request = repeatRequest(draft, snapshot);
+    if (request) requests.set(request, [...(requests.get(request) ?? []), p.id]);
     if (factId !== null) fieldIds.set(factId, [...(fieldIds.get(factId) ?? []), p.id]);
     const id = provenUpdate(draft, snapshot);
     if (id !== null) identities.set(id, [...(identities.get(id) ?? []), p.id]);
@@ -68,6 +71,7 @@ export function classifyUpdates(rows: Entry[], current: Target, now: Date) {
   const conflictingFields = [...values].filter(([, v]) => new Set(v).size > 1).map(([f]) => f);
   return {
     equivalent,
+    repeatRequests: [...requests.values()].filter((ids) => ids.length > 1),
     matchingFieldFacts: [...fieldIds.values()].filter((ids) => ids.length > 1),
     conflictingFields,
     expired,
@@ -136,6 +140,7 @@ async function scan(db: Pick<Db, 'select'>, ctx: Parameters<Job>[0]) {
       );
     }
     if (r.matchingFieldFacts.length) bump(ctx.stats, 'groupsWithMatchingFieldFacts');
+    if (r.repeatRequests.length) bump(ctx.stats, 'groupsWithRepeatRequests');
     if (r.conflictingFields.length) bump(ctx.stats, 'groupsWithConflictingScalars');
     if (r.expired.length) {
       bump(ctx.stats, 'groupsWithExpiryCandidates');
