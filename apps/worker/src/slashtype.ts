@@ -9,6 +9,9 @@ import { sha256 } from './util.ts';
 
 const origin = 'https://slashtype.co';
 const plan = 'Personal Lifetime';
+export const freeUpgrade = (code: string) =>
+  `Download the notarized Mac app above and start with a free library (20 snippets on 1 Mac, no credit card). Upgrade with code ${code} whenever you want unlimited snippets or sync across up to 5 computers.`;
+export const freeEligibility = '免费版用户可使用优惠码升级。';
 const campaign = z.object({
   deal: z.object({
     venue: z.string().regex(/^[a-z0-9-]+$/),
@@ -175,7 +178,7 @@ export async function slashtypeRevision(
   const discount = `${percent}% off with the code ${code}, through ${endsLabel}.`;
   const payment = `Pay once ($${price} instead of $${original}) and use as many snippets as you like on up to 5 computers. No subscription.`;
   const card = `$${price} $${original} once, for life (up to 5 Macs or PCs) Code ${code}`;
-  const upgrade = `Upgrade with code ${code} whenever you want unlimited snippets or sync across up to 5 computers.`;
+  const eligibility = freeUpgrade(code);
   const panel = button
     .parent()
     .parent()
@@ -186,9 +189,6 @@ export async function slashtypeRevision(
     .filter(Boolean)
     .join(' ');
   const pageData = extractPage(html, url);
-  const eligibility = pageData.text
-    .split('\n')
-    .find((l) => l.includes('start with a free library') && l.endsWith(upgrade));
   if (
     button.length !== 1 ||
     button.is('[disabled],[aria-disabled="true"]') ||
@@ -203,7 +203,10 @@ export async function slashtypeRevision(
     !summary.startsWith(discount) ||
     !summary.endsWith(payment) ||
     !summary.includes('Mac or Windows PC') ||
-    !eligibility ||
+    !pageData.text.split('\n').includes(eligibility) ||
+    !$('p')
+      .toArray()
+      .some((el) => $(el).text().trim() === eligibility) ||
     !pageData.text.includes(cta) ||
     /sold out|sale has ended|no longer available/i.test(pageData.text)
   )
@@ -218,7 +221,7 @@ export async function slashtypeRevision(
     originalAmount: original,
     currency: 'USD',
     discountPercent: percent,
-    existingUsers: false,
+    existingUsers: true,
     endsAt,
     checkedOn,
     observedLiveOn: checkedOn,
@@ -226,7 +229,7 @@ export async function slashtypeRevision(
     terms: zh(
       '可在最多 5 台 Mac 或 Windows 电脑上同步不限数量的文本片段。活动页购买按钮已应用优惠码。',
     ),
-    eligibility: zh('免费版用户可使用优惠码升级。'),
+    eligibility: zh(freeEligibility),
     renewal: zh('一次性付款，无需续费。'),
     benefitSummary: null,
     estimatedValue: null,
@@ -254,7 +257,7 @@ export async function slashtypeRevision(
     ...cite(cta, 'plan', 'terms'),
     ...cite(payment, 'priceAmount', 'originalAmount', 'billing', 'oneTime', 'renewal', 'terms'),
     ...cite(discount, 'code', 'discountPercent', 'endsOn'),
-    ...cite(eligibility, 'eligibility'),
+    ...cite(eligibility, 'eligibility', 'existingUsers'),
     ...cite(record, 'currency', 'endsAt', 'observedLiveOn'),
   ];
   return {
