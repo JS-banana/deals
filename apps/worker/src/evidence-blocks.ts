@@ -1,5 +1,6 @@
 import { type CheerioAPI, load } from 'cheerio';
 import type { AgentProposalInput } from './agent-proposal-input.ts';
+import { promotionCalendar } from './sale-window.ts';
 import { sha256 } from './util.ts';
 
 const compact = (s: string) => s.replace(/\s+/gu, ' ').trim();
@@ -7,7 +8,7 @@ const HEADINGS = 'h1,h2,h3,h4,h5,h6';
 const UNITS = `${HEADINGS},p,li,th,td,dt,dd,span,b,strong,em,del,s,code,small,a,time,button,label`;
 const BOUNDARIES = `br,hr,article,section,aside,nav,form,table,tr,ul,ol,dl,p,div,${HEADINGS}`;
 const UNSUPPORTED = 'unsupported_structure';
-const STRUCTURE_VERSION = 2;
+const STRUCTURE_VERSION = 3;
 
 type Quotes = AgentProposalInput['evidence'];
 type Unit = { tag: string; text: string; block: number | null };
@@ -33,6 +34,7 @@ export function removeHiddenContent($: CheerioAPI) {
 
 export function readBlocks(html: string) {
   const $ = load(html);
+  const calendar = promotionCalendar($);
   $('head').remove();
   removeHiddenContent($);
   const elements = $('body *');
@@ -111,8 +113,48 @@ export function readBlocks(html: string) {
       block: owners.get(node.closest('article,tr')[0]) ?? null,
     });
   }
-  const structureHash = sha256(JSON.stringify({ version: STRUCTURE_VERSION, blocks, units }));
-  return { blocks, units, structureHash };
+  // Commercial lines in adjacent cards must not inherit the preceding heading.
+  // Keep the smallest section with one heading (or a compact three-line rate
+  // list). Never join adjacent character data to manufacture a monetary token.
+  const priceSections: { label: string; text: string; struck: string[] }[] = [];
+  const visited = new Set<unknown>();
+  for (const el of $(`${HEADINGS},p`).toArray()) {
+    if (el.type !== 'tag') continue;
+    const label = unitText(el);
+    if (!label || label.length > 160 || /[$€£]/.test(label)) continue;
+    for (const parent of $(el).parents('div,article,section,li').slice(0, 3).toArray()) {
+      if (visited.has(parent)) break;
+      if (el.name === 'p' && parent.children.length > 12) break;
+      const root = $(parent);
+      if (el.name === 'p' && (root.children().length !== 3 || root.children()[0] !== el)) break;
+      if (root.find(HEADINGS).length !== (el.name === 'p' ? 0 : 1)) break;
+      visited.add(parent);
+      const pieces: string[] = [];
+      const stack = [...parent.children].reverse();
+      while (stack.length) {
+        const part = stack.pop();
+        if (part?.type === 'text') pieces.push(part.data);
+        else if (part && 'children' in part)
+          for (const child of [...part.children].reverse()) stack.push(child);
+      }
+      const text = compact(pieces.join(' '));
+      if (!/[$€£]\s*\d/.test(text)) continue;
+      if (text.length <= 3500 && priceSections.length < 128)
+        priceSections.push({
+          label,
+          text,
+          struck: root
+            .find('del,s')
+            .toArray()
+            .map((n) => compact($(n).text())),
+        });
+      break;
+    }
+  }
+  const structureHash = sha256(
+    JSON.stringify({ version: STRUCTURE_VERSION, blocks, units, priceSections, calendar }),
+  );
+  return { blocks, units, priceSections, calendar, structureHash };
 }
 
 export function locateBlocks(

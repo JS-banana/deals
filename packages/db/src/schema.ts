@@ -152,6 +152,15 @@ export const priceObservations = pgTable(
 
 /** Inputs that cannot be recovered from the immutable payload, evidence and snapshot alone. */
 export interface AuditInputs {
+  /** Worker-created binding, never accepted from a submitted claim. */
+  priceBinding?: {
+    version: 1;
+    label: string;
+    quote: string;
+    pageHash: string;
+    structureHash: string;
+    kind: 'intro' | 'monthly' | 'annual' | 'once';
+  };
   /** Set by the worker, preserved on replay even if rollout has since been disabled. */
   autonomous?: true;
   merchantUrl: string;

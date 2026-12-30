@@ -20,6 +20,7 @@ import { verifyIdentity } from './agent-identity.ts';
 import { locateBlocks } from './evidence-blocks.ts';
 import type { Page } from './fetcher.ts';
 import { zodParse } from './llm.ts';
+import { bindPrices } from './offer-facts.ts';
 import {
   CAMPAIGN_RECHECK,
   EXTRACT_SYSTEM,
@@ -27,6 +28,7 @@ import {
   extractUser,
   SEASONAL_INSTRUCTION,
 } from './prompts.ts';
+import { registryPublisher } from './publisher.ts';
 import { reviewProposal } from './review-proposal.ts';
 import type { Ctx } from './runtime.ts';
 import { saveSnapshot, today } from './runtime.ts';
@@ -428,6 +430,25 @@ export async function extractCandidate(
       };
   }
   if (
+    autonomous &&
+    !input.related &&
+    !authority &&
+    !known &&
+    page.url === merchantUrl &&
+    !notes.length
+  ) {
+    const publisher = await registryPublisher(
+      extraction.built.product,
+      page,
+      ctx.fetcher,
+      ctx.signal,
+    );
+    if (publisher?.authority) {
+      authority = publisher.authority;
+      bump(ctx.stats, `identity:${publisher.method}`);
+    }
+  }
+  if (
     (autonomous || input.trustedHosts) &&
     !authority &&
     !isTrustedHost(pageHost, input.trustedHosts ?? []) &&
@@ -629,6 +650,10 @@ export async function extractCandidate(
     if (existingOffers.some((o) => o.offerKey === key)) return skip('existing-offer');
   }
   deal.offerKey = key;
+  const binding =
+    autonomous && !input.related && !dropped && merchantPlan
+      ? bindPrices(deal, page, merchantPlan)
+      : undefined;
   const evidence: Evidence[] = kept;
   const primary = kept.filter((e) => e.url === page.url);
   const blocks =
@@ -644,7 +669,15 @@ export async function extractCandidate(
     if (!hasLabel(product.name, page.text)) notes.push('商家页缺少产品名称');
     if (!merchantPlan) notes.push('缺少商家方案标识');
     else {
-      const unbound = missingScopedClaims(deal, primary, merchantPlan, product.name, page, blocks);
+      const unbound = missingScopedClaims(
+        deal,
+        primary,
+        merchantPlan,
+        product.name,
+        page,
+        blocks,
+        binding,
+      );
       if (unbound.length) notes.push(`缺少同一方案的字段引文：${unbound.join('、')}`);
     }
   }
@@ -655,7 +688,7 @@ export async function extractCandidate(
     ...notes,
   ].join('；');
 
-  const gaps = missingMerchantEvidence(deal, [], kept, page);
+  const gaps = missingMerchantEvidence(deal, [], kept, page, binding);
   if (trace) {
     trace.details.gaps = gaps;
     trace.stage = 'review';
@@ -681,6 +714,7 @@ export async function extractCandidate(
         ...(autonomous ? { autonomous: true as const } : {}),
         ...(merchantPlan ? { merchantPlan } : {}),
         ...(authority ? { authority } : {}),
+        ...(binding ? { priceBinding: binding } : {}),
         ...(scope ? { scope } : {}),
         ...(supplemental ? { related: supplemental } : {}),
         upstreamText,

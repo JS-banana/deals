@@ -12,6 +12,7 @@ import { previewUpdates } from './preview-updates.ts';
 import { prune } from './prune.ts';
 import { recheck } from './recheck.ts';
 import { refreshBundles } from './refresh-bundles.ts';
+import { resolvePending } from './resolve-pending.ts';
 import { reviewPending } from './review-pending.ts';
 import { createRuntime, type Job, type JobOptions, log, type Runtime, runJob } from './runtime.ts';
 import { syncSources } from './sources/sync.ts';
@@ -24,6 +25,7 @@ const JOBS: Record<string, Job> = {
   'audit-eval': auditEval,
   'triage-eval': triageEval,
   'review-pending': reviewPending,
+  'resolve-pending': resolvePending,
   'refresh-bundles': refreshBundles,
   'revise-pending': refreshBundles,
   'refresh-deadlines': refreshBundles,
@@ -42,8 +44,9 @@ const JOBS: Record<string, Job> = {
   'notify-offers': notifyOffers,
 };
 
-const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|triage-eval|review-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|review-agent-proposals|inspect-agent-evidence|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
+const USAGE = `usage: node src/main.ts <translate|translate-eval|audit-eval|triage-eval|review-pending|resolve-pending|refresh-bundles|revise-pending|refresh-deadlines|refresh-renewals|close-stale|import-signals|review-agent-proposals|inspect-agent-evidence|logos|sync-upstream|sync-fast|sync-slow|recheck|indexnow|prune|digest|notify-offers|daily|schedule> [--limit N] [--dry-run]
   close-stale --dry-run | close-stale --ids 12,13
+  resolve-pending --dry-run | resolve-pending --ids 12,13 [--dry-run]
   revise-pending --ids 12,13 [--dry-run]
   refresh-renewals --ids 12,13 [--dry-run]
   preview-updates (always read-only; grouped equivalents, conflicting scalars, expiry candidates, unknowns)
@@ -125,6 +128,7 @@ function parseArgs(argv: string[]) {
   const [name, ...rest] = argv;
   const options: JobOptions = { dryRun: false };
   const targeted =
+    name === 'resolve-pending' ||
     name === 'refresh-bundles' ||
     name === 'revise-pending' ||
     name === 'refresh-deadlines' ||
@@ -158,7 +162,8 @@ function parseArgs(argv: string[]) {
   }
   if (
     targeted &&
-    ((!options.ids && !(name === 'close-stale' && options.dryRun)) ||
+    ((!options.ids &&
+      !((name === 'close-stale' || name === 'resolve-pending') && options.dryRun)) ||
       Object.keys(options).some((k) => k !== 'dryRun' && k !== 'ids'))
   )
     throw new Error(`${name} requires --ids 12,13 [--dry-run]`);
