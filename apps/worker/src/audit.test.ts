@@ -1551,10 +1551,46 @@ describe('Deals #36 · autonomous intake', () => {
     }
   });
   it.each([
+    ['month', 'mo', true],
+    ['month', 'year', false],
+    ['year', 'yr', true],
+    ['year', 'month', false],
+    ['one_time', 'yr', false],
+  ] as const)('checks billing when recovering %s from /%s', (billing, unit, ok) => {
+    const quote = `now USD 19/${unit}`;
+    const html = `<article><h2>Pro</h2><p>${quote}</p></article>`;
+    const recovered = recoverCardEvidence(
+      { ...candidate.payload.deal, billing },
+      'Pro',
+      {
+        url: merchant,
+        status: 200,
+        hash: sha256(html),
+        error: null,
+        title: null,
+        icons: [],
+        structure: readBlocks(html),
+        text: extractPage(html, merchant).text,
+      },
+      ['priceAmount'],
+    );
+    expect(recovered).toEqual(ok ? [{ field: 'priceAmount', quote, url: merchant }] : []);
+  });
+  it.each([
     ['one card', '<p>now USD 19</p>', true],
     ['struck', '<p><del>now USD 19</del></p>', false],
     ['sibling', '</article><article><h2>Team</h2><p>now USD 19</p>', false],
     ['two prices', '<p>now USD 19</p><p>now USD 29</p>', false],
+    ['unparsed price', '<p>now USD 19</p><div>now USD 29</div>', false],
+    ['bare price', '<p>now USD 19</p>now USD 29', false],
+    ['monthly rate without billing', '<p>now USD 19/month</p>', false],
+    ['separate annual rate', '<p>now USD 19</p><p>billed annually</p>', false],
+    ['separate monthly rate', '<p>now USD 19</p><p>每月</p>', false],
+    [
+      'other card is independent',
+      '<p>now USD 19</p></article><article><h2>Team</h2><div>now USD 29</div>',
+      true,
+    ],
     ['duplicate label', '<p>now USD 19</p></article><article><h2>Pro</h2>', false],
     ['shared line', '<p>now USD 19</p></article><article><h2>Team</h2><p>now USD 19</p>', false],
     ['ended', '<p>now USD 19</p><p>Sale has ended</p>', false],

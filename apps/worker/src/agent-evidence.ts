@@ -45,10 +45,22 @@ const amount =
   /^(?:now|only|pay|(?:sale|current|discounted|list) price|regular(?: price)?|original(?: price)?|was|normally|usually|msrp|rrp|save|worth|valued at|现价|原价|售价|到手价|活动价|立减|价值)\s*:?\s*(?:[a-z]{3}\s*)?(?:[a-z]{0,2}[$€£¥]\s*)?\d+(?:[.,]\d+)*(?:\s*[a-z]{3})?(?:\s*\/\s*(?:mo|yr|month|year))?$/i;
 const percent = /^(?:save |discount |优惠|折扣)?\d+\s*(?:%|percent)(?: off| discount|优惠|折扣)?$/i;
 
+// A unit rate is not a one-time payment or a prepaid total, even if the
+// digits match. Do not infer a billing period for an unspecified plan.
+function compatibleRate(d: Deal, text: string) {
+  const month = /\/\s*mo(?:nth)?\b|\b(?:monthly|per month)\b|每月|月均|月付|\/月/i.test(text);
+  const year = /\/\s*(?:yr|year)\b|\b(?:annually|yearly|per year)\b|每年|年付|\/年/i.test(text);
+  return (
+    (!month || (!d.oneTime && (d.billing === 'month' || d.billing === 'first_month'))) &&
+    (!year || (!d.oneTime && (d.billing === 'year' || d.billing === 'first_year')))
+  );
+}
+
 function supportsClaim(d: Deal, field: string, fact: string) {
   switch (field) {
     case 'priceAmount':
     case 'originalAmount':
+      return amount.test(fact) && compatibleRate(d, fact);
     case 'estimatedValue':
     case 'discountAmount':
       return amount.test(fact);
@@ -146,9 +158,10 @@ export function recoverCardEvidence(
     return [];
   const { blocks, units } = page.structure;
   const targets = blocks.flatMap((b, i) => (b.label === label ? [i] : []));
-  if (targets.length !== 1) return [];
-  const card = units.filter((u) => u.block === targets[0]);
-  if (card.length > 48) return [];
+  const target = targets[0];
+  if (targets.length !== 1 || target === undefined || !blocks[target]?.flat) return [];
+  const card = units.filter((u) => u.block === target);
+  if (card.length > 48 || card.some((u) => !compatibleRate(deal, u.text))) return [];
   const lines = page.text.split('\n');
   const recovered: Evidence[] = [];
   // Require one explicit amount or percentage. Never infer codes, dates or entitlement.
@@ -227,16 +240,26 @@ export function missingScopedClaims(
   kept: Evidence[],
   scope: string,
   productName: string,
-  merchant: { url: string; text: string },
+  merchant: Pick<Page, 'url' | 'text' | 'structure'>,
   blocks?: ReturnType<typeof locateBlocks>,
 ) {
   const missing: string[] = [];
+  // A quoted price may omit an adjacent billing qualifier in the same card.
+  const structure = merchant.structure;
+  const conflictingRate = structure?.units.some(
+    (u) =>
+      u.block !== null && structure.blocks[u.block]?.label === scope && !compatibleRate(d, u.text),
+  );
   const clauses = new Set(
     merchant.text.split(/[\r\n\t|｜;；•‧·]/u).map((s) => fold(s).toLowerCase()),
   );
   for (const field of scopedFields) {
     const value = d[field];
     if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
+    if (conflictingRate && (field === 'priceAmount' || field === 'originalAmount')) {
+      missing.push(field);
+      continue;
+    }
     if (
       !kept.some((e, i) => {
         if (e.field !== field) return false;

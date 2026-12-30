@@ -371,6 +371,9 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     ['missing-checks', 'needs_evidence', 'agent-scope-unconfirmed', null],
     ['review', 'needs_evidence', 'agent-audit-hold', null],
     ['other-tier', 'needs_evidence', 'agent-evidence-incomplete', null],
+    ['monthly-as-once', 'needs_evidence', 'agent-evidence-incomplete', null],
+    ['monthly-quoted', 'needs_evidence', 'agent-evidence-incomplete', null],
+    ['monthly-separate', 'needs_evidence', 'agent-evidence-incomplete', null],
     ['untrusted', 'needs_evidence', 'agent-evidence-incomplete', null],
     ['related', 'needs_evidence', 'agent-related-hold', null],
     ['related-retry', 'needs_evidence', 'agent-related-hold', null],
@@ -421,7 +424,10 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
         if (!product || !row) throw new Error('missing agent fixtures');
         const calls: string[] = [];
         const prompts: string[] = [];
-        const html = `<article><h2>Pro</h2><p>Pro 25% off</p>${mode === 'other-tier' ? '</article><article><h2>Team</h2>' : ''}<p>now USD 75</p></article>`;
+        const monthly = mode.startsWith('monthly-');
+        const split = mode === 'monthly-separate';
+        const priceLine = monthly && !split ? 'now USD 75/month' : 'now USD 75';
+        const html = `<article><h2>Pro</h2><p>Pro 25% off</p>${monthly ? '<p>Pay once</p>' : ''}${mode === 'other-tier' ? '</article><article><h2>Team</h2>' : ''}<p>${priceLine}</p>${split ? '<p>per month</p>' : ''}</article>`;
         const c: Ctx = {
           ...ctx,
           db: Object.assign(tx, { $client: db.$client }),
@@ -452,8 +458,10 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
                         prefix,
                         'Pro',
                         'Pro 25% off',
+                        ...(monthly ? ['Pay once'] : []),
                         ...(mode === 'other-tier' ? ['Team'] : []),
-                        'now USD 75',
+                        priceLine,
+                        ...(split ? ['per month'] : []),
                       ].join('\n')
                     : 'Pro 25% off',
                 structure: readBlocks(url === selected ? html : '<p>Pro 25% off</p>'),
@@ -470,7 +478,8 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
                       plan: 'Pro',
                       merchantPlan: 'Pro',
                       terms: 'Pro 享受 25% 折扣',
-                      billing: 'other',
+                      billing: monthly ? 'one_time' : 'other',
+                      oneTime: monthly,
                       priceAmount: 75,
                       currency: 'USD',
                       discountPercent: 25,
@@ -478,8 +487,14 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
                     evidence: [
                       { field: 'discountPercent', quote: 'Pro 25% off' },
                       { field: 'terms', quote: 'Pro 25% off' },
-                      ...(pair || mode === 'other-tier'
-                        ? [{ field: 'priceAmount', quote: 'now USD 75' }]
+                      ...(monthly
+                        ? [
+                            { field: 'billing', quote: 'Pay once' },
+                            { field: 'oneTime', quote: 'Pay once' },
+                          ]
+                        : []),
+                      ...(pair || mode === 'other-tier' || mode === 'monthly-quoted' || split
+                        ? [{ field: 'priceAmount', quote: priceLine }]
                         : []),
                     ],
                     confidence: 0.99,

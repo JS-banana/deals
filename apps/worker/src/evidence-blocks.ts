@@ -7,6 +7,7 @@ const HEADINGS = 'h1,h2,h3,h4,h5,h6';
 const UNITS = `${HEADINGS},p,li,th,td,dt,dd,span,b,strong,em,del,s,code,small,a,time,button,label`;
 const BOUNDARIES = `br,hr,article,section,aside,nav,form,table,tr,ul,ol,dl,p,div,${HEADINGS}`;
 const UNSUPPORTED = 'unsupported_structure';
+const STRUCTURE_VERSION = 2;
 
 type Quotes = AgentProposalInput['evidence'];
 type Unit = { tag: string; text: string; block: number | null };
@@ -60,7 +61,7 @@ export function readBlocks(html: string) {
     return compact(pieces.join(''));
   };
 
-  const blocks: { kind: string; label: string }[] = [];
+  const blocks: { kind: string; label: string; flat: boolean }[] = [];
   const owners = new Map<unknown, number>();
   // Compute row ambiguity once per table, not once per row of a large price list.
   const unsafeTables = new Set<unknown>();
@@ -84,7 +85,18 @@ export function readBlocks(html: string) {
     const label = titles[0] && unitText(titles[0]);
     if (!label || label.length > 160) continue;
     owners.set(el, blocks.length);
-    blocks.push({ kind: row ? 'table_row' : 'article', label });
+    // A locator can tolerate partial markup. Inferring a unique missing citation
+    // requires every visible line to be represented by a single parsed unit.
+    const flat = el.children.every(
+      (child) =>
+        child.type === 'comment' ||
+        (child.type === 'text' && !child.data.trim()) ||
+        (child.type === 'tag' &&
+          $(child).is(UNITS) &&
+          !$(child).children().length &&
+          compact($(child).text()).length <= 2000),
+    );
+    blocks.push({ kind: row ? 'table_row' : 'article', label, flat });
   }
 
   const units: Unit[] = [];
@@ -99,7 +111,7 @@ export function readBlocks(html: string) {
       block: owners.get(node.closest('article,tr')[0]) ?? null,
     });
   }
-  const structureHash = sha256(JSON.stringify({ version: 1, blocks, units }));
+  const structureHash = sha256(JSON.stringify({ version: STRUCTURE_VERSION, blocks, units }));
   return { blocks, units, structureHash };
 }
 
@@ -111,7 +123,7 @@ export function locateBlocks(
   const { blocks, units, structureHash } = structure;
   const matching = blocks.flatMap((b, i) => (b.label === sku ? [i] : []));
   return {
-    structureVersion: 1,
+    structureVersion: STRUCTURE_VERSION,
     structureHash,
     fields: quotes.map(({ field, quote }) => {
       const literal = compact(quote);
