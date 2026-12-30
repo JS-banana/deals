@@ -12,6 +12,7 @@ import {
   proposals,
 } from '@deals/db';
 import { describe, expect, it, vi } from 'vitest';
+import { missingScopedClaims } from './agent-evidence.ts';
 import { withdrawnUpdate } from './close-stale.ts';
 import { readBlocks } from './evidence-blocks.ts';
 import { extractPage, type Page } from './fetcher.ts';
@@ -219,6 +220,67 @@ it('does not turn free-form terms, a prior contract or another product into an o
   ])
     expect(check(bad)).toBe(false);
   expect(check(observation, { ...patch, after: loc('每年自动续订。') })).toBe(false);
+});
+
+describe('same-page campaign scope', () => {
+  const d: Deal = {
+    ...base,
+    billing: 'first_year',
+    discountAmount: 120,
+    code: 'SAVE12',
+    renewal: loc('续费价格为每年 $240。', ''),
+    startsOn: '2026-12-01',
+    endsOn: '2026-12-31',
+    eligibility: loc('仅限新订单', ''),
+  };
+  const offer = 'SAVE12 ($120 off annual) applies to the first billing term of new orders only.';
+  const conditions = 'Each purchase uses the matching code (NEW30, SAVE12) for new orders in USD.';
+  const limit = 'Limited to one use per customer per code and cannot apply to renewals.';
+  const dates = 'The promotion runs December 1 through December 31, 2026.';
+  const card =
+    '<section><article><span>SAVE12</span><h2>Pro</h2><p>Includes ten seats</p><div><strong>$120</strong> <span>/1st year</span> <span>Save $120</span></div><p>Standard annual <del>$240</del> · Renews at $240/yr</p></article>';
+  const source = `${card}<p>${offer}</p></section><section><p>${dates} It includes Pro at $120/1st yr.</p><p>${conditions} ${limit}</p></section>`;
+  const gaps = (html: string) => {
+    const capture = page(html);
+    const binding = bindPrices(d, capture, 'Pro');
+    const cite = (field: string, quote: string) => ({ field, quote, url });
+    const evidence = [
+      ...['priceAmount', 'originalAmount', 'discountAmount'].map((field) =>
+        cite(field, binding?.quote ?? 'none'),
+      ),
+      cite('code', 'SAVE12 Pro'),
+      cite('billing', offer),
+      cite('eligibility', offer),
+      cite('eligibility', limit),
+      cite('renewal', 'Standard annual $240 · Renews at $240/yr'),
+      cite('terms', 'Includes ten seats'),
+      cite('terms', conditions),
+      cite('terms', limit),
+      cite('startsOn', dates),
+      cite('endsOn', dates),
+    ];
+    return missingScopedClaims(d, evidence, 'Pro', 'Brand', capture, undefined, binding);
+  };
+  it('follows a code across two sections of the same capture while preserving the original dates', () => {
+    expect(gaps(source)).toEqual(['discountPercent']);
+  });
+  it.each([
+    ['different coupon', source.replace('NEW30, SAVE12', 'NEW30, TEAM'), 'terms'],
+    ['other offer section', source.replace(offer, `</section><section>${offer}`), 'billing'],
+    [
+      'separate calendar',
+      source.replace(
+        'It includes Pro at $120/1st yr.</p>',
+        'It includes Pro at $120/1st yr.</p></section><section>',
+      ),
+      'endsOn',
+    ],
+    ['two calendars', source.replace(dates, `${dates}</p><p>${dates}`), 'startsOn'],
+    ['duplicate coupon', `${source}<article><h3>Team</h3><span>SAVE12</span></article>`, 'code'],
+    ['foreign currency', source.replace('in USD', 'in CAD'), 'priceAmount'],
+    ['wrong amount', source.replace('$120/1st yr', '$220/1st yr'), 'endsOn'],
+    ['unrelated contract', source.replace('Renews at $240', 'Renews at $120'), 'renewal'],
+  ])('does not apply %s', (_, html, field) => expect(gaps(html)).toContain(field));
 });
 
 const connection = process.env.REVIEW_TEST_DATABASE_URL;

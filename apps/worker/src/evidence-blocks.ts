@@ -8,10 +8,10 @@ const HEADINGS = 'h1,h2,h3,h4,h5,h6';
 const UNITS = `${HEADINGS},p,li,th,td,dt,dd,span,b,strong,em,del,s,code,small,a,time,button,label`;
 const BOUNDARIES = `br,hr,article,section,aside,nav,form,table,tr,ul,ol,dl,p,div,${HEADINGS}`;
 const UNSUPPORTED = 'unsupported_structure';
-const STRUCTURE_VERSION = 3;
+const STRUCTURE_VERSION = 4;
 
 type Quotes = AgentProposalInput['evidence'];
-type Unit = { tag: string; text: string; block: number | null };
+type Unit = { tag: string; text: string; block: number | null; section?: number };
 
 /** Describe where a literal was found, never what it means or whether the merchant is trusted. */
 export function inspectBlocks(html: string, sku: string | null, quotes: Quotes) {
@@ -102,15 +102,22 @@ export function readBlocks(html: string) {
   }
 
   const units: Unit[] = [];
+  const sections = new Map<unknown, number>(
+    $('body section')
+      .toArray()
+      .map((node, i) => [node, i]),
+  );
   for (const el of $(UNITS).toArray()) {
     const node = $(el);
     const text = unitText(el);
     if (!text || text.length > 2000) continue;
     const struck = node.closest('del,s').get(0);
+    const section = node.closest('section').get(0);
     units.push({
       tag: struck && 'name' in struck ? struck.name : el.name,
       text,
       block: owners.get(node.closest('article,tr')[0]) ?? null,
+      ...(section ? { section: sections.get(section) } : {}),
     });
   }
   // Commercial lines in adjacent cards must not inherit the preceding heading.

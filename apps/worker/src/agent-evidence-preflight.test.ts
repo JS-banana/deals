@@ -89,7 +89,7 @@ it('records whether the whole card is available for unique citation recovery', (
   const body = '<p>now USD 19</p>';
   const flat = literal(card('New York Annual', body));
   const partial = literal(card('New York Annual', `${body}<div>now USD 29</div>`));
-  expect(flat.structureVersion).toBe(3);
+  expect(flat.structureVersion).toBe(4);
   expect(partial.structureHash).not.toBe(flat.structureHash);
 });
 
