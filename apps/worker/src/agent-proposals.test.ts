@@ -208,6 +208,12 @@ describe('read-only structured review', () => {
       }),
     );
     expect(r.identity.status).toBe('unconfirmed');
+    expect(r).toMatchObject({
+      status: 'preflight_hold',
+      auditAttempted: false,
+      reason: 'identity_unconfirmed',
+    });
+    expect(ctx.model).not.toHaveBeenCalled();
     expect(r.identity.proofs[0]?.status).toBe('unsupported');
     expect(r).toMatchObject({ decision: { action: 'manual_review' } });
     expect(ctx.fetcher.raw).not.toHaveBeenCalled();

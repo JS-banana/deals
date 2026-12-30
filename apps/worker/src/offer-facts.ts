@@ -194,3 +194,161 @@ export function boundField(d: Deal, e: Evidence, text: string, binding?: Binding
     parsePair(d, binding.label, e.quote) === binding.kind
   );
 }
+
+// A coupon is a join key only when a single card owns it, a same-section
+// term explicitly lists its amount and cadence, and the order conditions
+// enumerate it again. Never use proximity or a matching number by itself.
+export function campaignClaims(
+  d: Deal,
+  scope: string,
+  merchant: Pick<Page, 'url' | 'text' | 'structure'>,
+  kept: Evidence[],
+  binding?: Binding,
+) {
+  const fields = new Set<string>();
+  const { structure, text, url } = merchant;
+  const code = d.code;
+  if (
+    !structure ||
+    !code ||
+    binding?.kind !== 'intro' ||
+    binding.label !== scope ||
+    structure.structureHash !== binding.structureHash ||
+    !d.discountAmount ||
+    !d.originalAmount ||
+    d.currency !== 'USD' ||
+    !d.priceAmount ||
+    d.oneTime ||
+    d.existingUsers ||
+    !/^[A-Z0-9_-]{4,40}$/.test(code) ||
+    !boundField(d, { field: 'priceAmount', quote: binding.quote, url }, text, binding)
+  )
+    return fields;
+  const { blocks, units } = structure;
+  const owners = units.filter((u) => u.block !== null && u.text === code);
+  const owner = owners[0];
+  if (
+    owners.length !== 1 ||
+    !owner ||
+    owner.block === null ||
+    owner.section === undefined ||
+    blocks[owner.block]?.label !== scope
+  )
+    return fields;
+  const card = units.filter((u) => u.block === owner.block);
+  const owned = (quote: string) =>
+    card
+      .map((u) => u.text)
+      .join(' ')
+      .includes(quote.replace(/\s+/g, ' '));
+  const cites = (field: string, accept: (q: string) => boolean) =>
+    kept.some((e) => e.url === url && e.field === field && accept(e.quote));
+  if (!cites('code', (q) => q.includes(code) && q.includes(scope) && owned(q))) return fields;
+  fields.add('code');
+  if (
+    cites(
+      'renewal',
+      (q) => binding.quote.endsWith(q) && q.includes('Renews at') && q.includes('Standard annual'),
+    ) &&
+    d.renewal &&
+    !d.renewal.en &&
+    new RegExp(
+      `^(?:续费(?:价格)?为)?每年 ?\\$${String(d.originalAmount).replace('.', '\\.')}。$`,
+    ).test(d.renewal.zh)
+  )
+    fields.add('renewal');
+  const paragraphs = units.filter(
+    (u) => u.block === null && u.tag === 'p' && u.section !== undefined && text.includes(u.text),
+  );
+  const tier = paragraphs.filter(
+    (u) =>
+      u.section === owner.section &&
+      u.text
+        .split(/, (?:and )?/)
+        .some((part) => part.startsWith(`${code} ($${d.discountAmount} off annual)`)) &&
+      /\b(?:apply|applies) to the first billing term of new orders only\./i.test(u.text) &&
+      !/\b(?:except|excluded|not|invalid|expired|formerly|previously|unless)\b/i.test(u.text),
+  );
+  const term = tier[0]?.text;
+  if (
+    tier.length !== 1 ||
+    !term ||
+    !cites(
+      'billing',
+      (q) => q.includes(code) && q.includes('first billing term') && term.includes(q),
+    )
+  )
+    return fields;
+  fields.add('billing');
+  const programs = paragraphs.filter(
+    (u) =>
+      u.text
+        .match(/\b(?:codes?|coupons?) \([A-Z0-9_, -]+\) for new orders in USD\b/)?.[0]
+        ?.split(/[(), ]+/)
+        .includes(code) &&
+      !/\b(?:except|excluded|invalid|expired|previously|unless)\b/i.test(u.text),
+  );
+  const program = programs[0];
+  if (
+    programs.length !== 1 ||
+    !program ||
+    !cites('terms', (q) => q.includes(code) && program.text.includes(q))
+  )
+    return fields;
+  if (
+    cites(
+      'eligibility',
+      (q) => q.includes(code) && q.includes('new orders only') && term.includes(q),
+    ) &&
+    cites(
+      'eligibility',
+      (q) => program.text.includes(q) && /one use per (?:client|customer) per code/i.test(q),
+    )
+  ) {
+    fields.add('eligibility');
+    if (
+      cites('terms', (q) => owned(q) && q.length >= 12) &&
+      cites('terms', (q) => program.text.includes(q) && /cannot apply to renewals/i.test(q))
+    )
+      fields.add('terms');
+  }
+  const windows = paragraphs.filter(
+    (u) => u.section === program.section && /\b(?:campaign|promotion|sale) runs /i.test(u.text),
+  );
+  const window = windows[0]?.text;
+  if (
+    windows.length !== 1 ||
+    !window ||
+    !d.startsOn ||
+    !d.endsOn ||
+    !window.includes(d.endsOn.slice(0, 4)) ||
+    d.startsOn.slice(0, 4) !== d.endsOn.slice(0, 4) ||
+    !/\b(?:covers|includes)\b/i.test(window) ||
+    /\b(?:except|excluded|not|invalid|expired|formerly|previously|unless)\b/i.test(window)
+  )
+    return fields;
+  // Require an explicit coverage reference. Repeated prices on other tiers
+  // cannot establish applicability even within a shared FAQ.
+  const rate = `$${d.priceAmount}/1st yr`;
+  const unique = structure.priceSections.filter((s) =>
+    s.text.includes(`$${d.priceAmount} /1st year`),
+  );
+  if (
+    unique.length !== 1 ||
+    unique[0]?.label !== scope ||
+    !window.includes(rate) ||
+    window.split(rate).length !== 2
+  )
+    return fields;
+  for (const field of ['startsOn', 'endsOn'] as const) {
+    if (
+      cites(
+        field,
+        (q) =>
+          window.startsWith(q) && q.includes('runs') && q.includes(d[field]?.slice(0, 4) ?? ''),
+      )
+    )
+      fields.add(field);
+  }
+  return fields;
+}

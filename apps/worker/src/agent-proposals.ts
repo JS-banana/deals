@@ -264,7 +264,7 @@ export async function reviewAgentProposal(
   // paid tiers. Keep it for review rather than treating a null label as global evidence.
   if (!row.merchantPlan) notes.push('缺少明确商家方案标识；无命名档位时请核对商品原文范围');
   const scope = row.merchantPlan ?? product.name;
-  const merchant = { url: page.url, text: page.text };
+  const merchant = page;
   const binding = bindPrices(d, page, scope);
   if (binding) candidate.auditInputs.priceBinding = binding;
   const gaps = missingMerchantEvidence(d, [], kept, merchant, binding);
@@ -360,6 +360,22 @@ export async function reviewAgentProposal(
     return { ...base, status: disposition };
   if (disposition === 'public_match' || stripped.notes.length || dates.notes.length || !kept.length)
     return { ...base, status: 'invalid_evidence' };
+  // The reviewer cannot establish an unknown merchant's authority. Distinguish
+  // this hold from an attempted review which failed to return a result.
+  if (identity.status === 'unconfirmed') {
+    return {
+      ...base,
+      status: 'preflight_hold',
+      reason: 'identity_unconfirmed',
+      auditAttempted: false,
+      decision: {
+        action: 'manual_review' as const,
+        score: null,
+        issues: notes,
+        summary: '商家身份缺少独立依据',
+      },
+    };
+  }
   // Only the independent reviewer is invoked. Never triage, extract, translate or publish.
   const audit = await auditProposal(ctx, candidate, page.text);
   const decision = decideProposal(candidate, page.text, audit, ctx.policy);
@@ -422,7 +438,7 @@ export async function reviewAgentBatch(
       bump(stats, result.status);
       if ('decision' in result && result.decision) {
         bump(stats, `shadow:${result.decision.action}`);
-        if (result.audit === null) bump(stats, 'audit_unavailable');
+        if ('audit' in result && result.audit === null) bump(stats, 'audit_unavailable');
       }
       // Compare later rows against successful reviewed candidates from this same batch.
       if (
