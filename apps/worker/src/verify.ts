@@ -1,6 +1,7 @@
 import { calendarDay, currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
 import type { Evidence, FieldChange } from '@deals/db';
 import { matchesProgram, trialFacts } from './programs.ts';
+import { isSlashtypeCampaign, lifetimeRecord } from './slashtype.ts';
 
 /** Lower-risk comparison form: Unicode-folded, markdown markers dropped, whitespace collapsed. */
 export function fold(text: string): string {
@@ -642,6 +643,18 @@ export function prepaidTerms(deal: Deal, quote: string) {
 function sourceSupports(deal: Deal, evidence: Evidence, text: string, lines: Set<string>): boolean {
   const { field } = evidence;
   const quote = fold(evidence.quote);
+  if (
+    quote.startsWith('Slashtype Flight:') &&
+    isSlashtypeCampaign(deal.merchantUrl) &&
+    evidence.url === deal.merchantUrl &&
+    (field === 'endsAt' || field === 'observedLiveOn')
+  ) {
+    return (
+      lines.has(evidence.quote) &&
+      evidence.quote === lifetimeRecord(deal) &&
+      (field !== 'observedLiveOn' || deal.observedLiveOn === deal.checkedOn)
+    );
+  }
   if (
     field === 'priceAmount' &&
     evidence.url === 'https://xcloud.host/vps-hosting/' &&
