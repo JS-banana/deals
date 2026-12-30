@@ -1,7 +1,7 @@
 import { calendarDay, currentEvent, type Deal, type DealEvent, dealState } from '@deals/core';
 import type { Evidence, FieldChange } from '@deals/db';
 import { matchesProgram, trialFacts } from './programs.ts';
-import { isSlashtypeCampaign, lifetimeRecord } from './slashtype.ts';
+import { freeEligibility, freeUpgrade, isSlashtypeCampaign, lifetimeRecord } from './slashtype.ts';
 
 /** Lower-risk comparison form: Unicode-folded, markdown markers dropped, whitespace collapsed. */
 export function fold(text: string): string {
@@ -643,6 +643,21 @@ export function prepaidTerms(deal: Deal, quote: string) {
 function sourceSupports(deal: Deal, evidence: Evidence, text: string, lines: Set<string>): boolean {
   const { field } = evidence;
   const quote = fold(evidence.quote);
+  if (
+    field === 'existingUsers' &&
+    isSlashtypeCampaign(deal.merchantUrl) &&
+    evidence.url === deal.merchantUrl &&
+    deal.code &&
+    evidence.quote === freeUpgrade(deal.code)
+  ) {
+    const record = lifetimeRecord(deal);
+    return (
+      !!record &&
+      lines.has(record) &&
+      lines.has(evidence.quote) &&
+      deal.eligibility?.zh === freeEligibility
+    );
+  }
   if (
     quote.startsWith('Slashtype Flight:') &&
     isSlashtypeCampaign(deal.merchantUrl) &&

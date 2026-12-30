@@ -2446,7 +2446,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           '40% off with the code SNOW, through January 31, 2099. Mac or Windows PC. Pay once ($24 instead of $40) and use as many snippets as you like on up to 5 computers. No subscription.';
         const cta = 'Get Personal Lifetime for $24 (code applied)';
         const terms =
-          'You can start with a free library. Upgrade with code SNOW whenever you want unlimited snippets or sync across up to 5 computers.';
+          'Download the notarized Mac app above and start with a free library (20 snippets on 1 Mac, no credit card). Upgrade with code SNOW whenever you want unlimited snippets or sync across up to 5 computers.';
         const data = {
           deal: {
             venue: 'winter',
@@ -2587,6 +2587,9 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           html.replace('1600', '2000'),
           html.replace('usd', 'cad'),
           html.replace('Code SNOW', 'Code OTHER'),
+          html.replace('Upgrade with code SNOW', 'Upgrade with code TEAM'),
+          html.replace('a free library', 'a paid library'),
+          html.replace('Upgrade with code', 'Do not upgrade with code'),
           html.replace('$24 $40', '$24 $99'),
           html.replace('<button>', '<button disabled>'),
           html.replace('2099-02-01', '2098-02-01'),
@@ -2598,7 +2601,7 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           body = invalid;
           await refreshBundles({ ...c, dryRun: true });
         }
-        expect(c.stats.unmatched).toBe(10);
+        expect(c.stats.unmatched).toBe(13);
         expect(calls).toBe(0);
         body = html;
         await refreshBundles(c);
@@ -2618,7 +2621,8 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
           originalAmount: 40,
           code: 'SNOW',
           verified: true,
-          existingUsers: false,
+          existingUsers: true,
+          eligibility: { zh: '免费版用户可使用优惠码升级。' },
           sourceUrl: sourceRef,
           endsAt: '2099-02-01T07:59:59.000Z',
         });

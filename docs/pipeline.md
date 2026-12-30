@@ -80,7 +80,7 @@ Agent 的两页取证见 [采集指南](collection.md#导入与复核)。保留�
 - 审校后仍无法决定的线索保留在 `signal_results`，结果为 `needs_evidence`。回执的 `details.agentHold` 保存候选、证据、审校输入、结论和原因，快照由回执关联。此时不创建待审提案，不占报价键，不需要逐条清队列。相同输入不再调用模型。采集端以后提交变化的引文、候选地址或身份证明时，可依新指纹重新处理。系统不会定时轮询已暂缓的商家页。
 - 若唯一障碍是审校服务不可用，或活动页发生临时抓取故障，下轮同步自动重试，合计最多三次。明确的模型额度耗尽保留原排队位置，不消耗单条重试次数。持续不可用的记录保留 `failed` 回执。
 - 该开关不打开 `AUTO_APPROVE_CREATE` 或 `AUTO_REJECT_ENABLED`，也不解除模型影子限制。已有明确拟判但执行开关关闭时仍只记录待审的影子提案。执行时仍须经过 `fileProposal` 及批准或拒绝事务。审批冲突保留原有保护。仅凭离线测试不得启用线上自动审批。
-- GitHub 投稿中的 Slashtype Personal Lifetime 可按 ID 执行 `AGENT_AUTONOMOUS_REVIEW=true pnpm worker revise-pending --ids <id> --dry-run`。只接受原稿同一商家、方案、优惠码和日期，重新抓取单一官方活动页，逐项对照可见价、按钮、设备数、免费版升级说明与页面内的美元原价、减免、有效状态及精确截止时刻。快照中 `Slashtype Flight` 是同一响应里的结构化字段摘录。免费版升级不推断为全体老用户适用。结构不明、价格冲突、过期或独立审校未确认 SKU、适用范围和身份时不发布。
+- GitHub 投稿中的 Slashtype Personal Lifetime 可按 ID 执行 `AGENT_AUTONOMOUS_REVIEW=true pnpm worker revise-pending --ids <id> --dry-run`。只接受原稿同一商家、方案、优惠码和日期，重新抓取单一官方活动页，逐项对照可见价、按钮、设备数、免费版升级说明与页面内的美元原价、减免、有效状态及精确截止时刻。快照中 `Slashtype Flight` 是同一响应里的结构化字段摘录。仅当同页完整说明明确支持免费用户以同码升级时才标为已有用户可用，同时保留免费版资格说明。结构不明、价格冲突、过期或独立审校未确认 SKU、适用范围和身份时不发布。
 - 试跑拟通过后，仅对此 ID 单次执行 `AGENT_AUTONOMOUS_REVIEW=true AUTO_APPROVE_CREATE=true AUTO_REJECT_ENABLED=true pnpm worker revise-pending --ids <id>`。重新抓取、翻译、审校，沿用修订事务和灰度限制。原稿只在新稿获准发布时一并关闭，保留原始证据和 GitHub 投稿出处。无需修改常驻开关。
 
 公开页默认保留未结束的报价，已开始、已核实者优先。无法确认开始时间时明确标记。区分一次性付款、首月、首年和其他首期。两价与折扣口径冲突时不展示该折扣，新稿审批和调价事务均校验。历史曲线只采纳已核实的新增或调价审批版本，保留内部价格观察，少于两次核实不画曲线。
