@@ -21,6 +21,9 @@ export function SiteFooter() {
           aria-label={t('label')}
           className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted-foreground"
         >
+          <Link href="/about" className="hover:text-foreground">
+            {t('about')}
+          </Link>
           <TipForm />
           <Link href="/events" className="hover:text-foreground">
             {t('events')}

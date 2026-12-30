@@ -159,6 +159,55 @@ export function filterDeals(deals: readonly DealView[], f: ListFilters, now: Dat
   return sortDeals(list, f.sort);
 }
 
+/**
+ * Diversify only the default homepage's first page. The input has already
+ * been sorted by filterDeals. Never pass a different phase, verification
+ * level or editorial rank to fill a slot. Keep the rest in original order.
+ */
+export function homeSelection(sorted: readonly DealView[], now: Date, size: number): DealView[] {
+  const remaining = [...sorted];
+  const picks: DealView[] = [];
+  const hosts = new Map<string, number>();
+  const categories = new Map<CategorySlug, number>();
+  const host = (deal: DealView) => new URL(deal.merchantUrl).hostname.replace(/^www\./, '');
+  while (picks.length < size && remaining.length) {
+    const first = remaining[0];
+    if (!first || dealState(first, now) !== 'live') break;
+    let best = 0;
+    if (first.rank >= 1000) {
+      let fewestHost = Infinity;
+      let fewestCategory = Infinity;
+      for (const [index, deal] of remaining.entries()) {
+        if (
+          deal.rank !== first.rank ||
+          deal.verified !== first.verified ||
+          dealState(deal, now) !== 'live'
+        )
+          break;
+        const merchantCount = hosts.get(host(deal)) ?? 0;
+        const categoryCount = categories.get(deal.product.category) ?? 0;
+        if (
+          merchantCount < fewestHost ||
+          (merchantCount === fewestHost && categoryCount < fewestCategory)
+        ) {
+          best = index;
+          fewestHost = merchantCount;
+          fewestCategory = categoryCount;
+          if (!merchantCount && !categoryCount) break;
+        }
+      }
+    }
+    const [pick] = remaining.splice(best, 1);
+    if (!pick) break;
+    picks.push(pick);
+    const merchant = host(pick);
+    hosts.set(merchant, (hosts.get(merchant) ?? 0) + 1);
+    const category = pick.product.category;
+    categories.set(category, (categories.get(category) ?? 0) + 1);
+  }
+  return picks.concat(remaining);
+}
+
 export function sortDeals(list: DealView[], sort: Sort): DealView[] {
   const byRank = (a: DealView, b: DealView) => a.rank - b.rank || a.id - b.id;
   const nullsLast = (v: number | null) => v ?? Number.POSITIVE_INFINITY;

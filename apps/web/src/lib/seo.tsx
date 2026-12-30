@@ -1,4 +1,4 @@
-import type { Locale } from '@deals/core';
+import type { CategorySlug, Locale } from '@deals/core';
 import type { Metadata } from 'next';
 import { getPathname } from '@/i18n/navigation';
 import { siteUrl } from './data';
@@ -7,7 +7,10 @@ import { siteUrl } from './data';
 export const localePath = (path: string, locale: Locale) => getPathname({ href: path, locale });
 
 /** Path of the RSS feed in a given locale. */
-export const feedPath = (locale: Locale) => (locale === 'zh' ? '/zh/feed.xml' : '/feed.xml');
+export function feedPath(locale: Locale, category?: CategorySlug) {
+  const path = locale === 'zh' ? '/zh/feed.xml' : '/feed.xml';
+  return category ? `${path}?category=${category}` : path;
+}
 
 /** Absolute URL of a page in a given locale. */
 export const pageUrl = (path: string, locale: Locale) => siteUrl(localePath(path, locale));
@@ -19,11 +22,15 @@ export function languageAlternates(path: string) {
 }
 
 /** Canonical URL, hreflang alternates and the RSS feed link for a page. */
-export function alternatesFor(path: string, locale: Locale): Metadata['alternates'] {
+export function alternatesFor(
+  path: string,
+  locale: Locale,
+  category?: CategorySlug,
+): Metadata['alternates'] {
   return {
     canonical: localePath(path, locale),
     languages: languageAlternates(path),
-    types: { 'application/rss+xml': feedPath(locale) },
+    types: { 'application/rss+xml': feedPath(locale, category) },
   };
 }
 

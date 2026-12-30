@@ -12,6 +12,8 @@ export async function SiteHeader({ winter = false }: { winter?: boolean }) {
   // The language switch includes the request's query in its server-rendered href.
   await connection();
   const t = await getTranslations('nav');
+  const navItem =
+    'h-9 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50';
   return (
     <>
       <a
@@ -32,12 +34,18 @@ export async function SiteHeader({ winter = false }: { winter?: boolean }) {
         <div className="mx-auto flex h-16 max-w-7xl items-center gap-1 px-2 min-[360px]:px-4 sm:gap-6 sm:px-6 lg:px-8">
           <Brand winter={winter} />
           <nav aria-label={t('label')} className="hidden items-center sm:flex">
-            <Link
-              href="/events"
-              className="inline-flex h-9 items-center rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
+            <Link href="/events" className={cn(navItem, 'inline-flex')}>
               {t('events')}
             </Link>
+            <Link href="/about" className={cn(navItem, 'hidden md:inline-flex')}>
+              {t('about')}
+            </Link>
+            <a
+              href="https://github.com/JS-banana/deals"
+              className={cn(navItem, 'hidden lg:inline-flex')}
+            >
+              GitHub
+            </a>
           </nav>
           <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
             <CommandSearch />

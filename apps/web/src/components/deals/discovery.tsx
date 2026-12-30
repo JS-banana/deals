@@ -3,6 +3,7 @@ import {
   type DealView,
   filterDeals,
   filtersToParams,
+  homeSelection,
   type ListFilters,
 } from '@deals/core';
 import { SearchX } from 'lucide-react';
@@ -54,10 +55,12 @@ export function Discovery({
   const t = useTranslations('discover');
   const locale = toLocale(useLocale());
   const effective = fixedCategory ? { ...filters, category: fixedCategory } : filters;
-  const matches = filterDeals(deals, effective, now);
+  const params = filtersToParams(filters);
+  const filtered = filterDeals(deals, effective, now);
+  const matches =
+    basePath === '/' && !params.size ? homeSelection(filtered, now, PAGE_SIZE) : filtered;
   const shown = matches.slice(0, PAGE_SIZE * page);
 
-  const params = filtersToParams(filters);
   if (fixedCategory) params.delete('category');
   const query = (extra?: Record<string, string>) => {
     const next = new URLSearchParams(params);

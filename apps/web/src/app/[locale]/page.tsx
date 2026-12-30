@@ -24,7 +24,7 @@ export async function generateMetadata(props: PageProps<'/[locale]'>): Promise<M
   ]);
   // Filtered views are shareable but should not compete with the main page in search results.
   const filtered = FILTER_KEYS.some((key) => key in params);
-  // During a seasonal sale the title carries its name ("2026 黑五网一软件优惠与折扣码").
+  // Keep seasonal search context in the document title while the headline stays evergreen.
   const season = currentEvent(events, getNow());
   return {
     title:
@@ -48,12 +48,21 @@ export default async function HomePage(props: PageProps<'/[locale]'>) {
   const event = currentEvent(events, now);
   const winter = isWinterAtmosphere(resolveSeasonTheme(now, event));
   const filters = parseFilters(params);
-  const activeCount = deals.filter((d) => dealState(d, now) !== 'ended').length;
+  const states = deals.map((d) => dealState(d, now));
+  const activeCount = states.filter((state) => state !== 'ended').length;
+  const liveCount = states.filter((state) => state === 'live').length;
   const home = pageUrl('/', locale);
 
   return (
     <>
-      <Hero event={event} filters={filters} activeCount={activeCount} now={now} winter={winter} />
+      <Hero
+        event={event}
+        filters={filters}
+        activeCount={activeCount}
+        liveCount={liveCount}
+        now={now}
+        winter={winter}
+      />
       {/* In winter the catalog is a snowfield rising out of the sky; the page snow piles up on
           its top edge (see globals.css and WinterCanvas). */}
       <div
@@ -62,8 +71,9 @@ export default async function HomePage(props: PageProps<'/[locale]'>) {
       >
         {winter && <SnowField />}
         <section
+          id="catalog"
           aria-labelledby="deals-title"
-          className="mx-auto max-w-7xl px-4 pt-5 sm:px-6 sm:pt-7 lg:px-8"
+          className="mx-auto max-w-7xl scroll-mt-20 px-4 pt-5 sm:px-6 sm:pt-7 lg:px-8"
         >
           <h2 id="deals-title" className="sr-only">
             {t('discover.title')}

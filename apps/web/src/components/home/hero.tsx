@@ -1,7 +1,8 @@
 import { type DealEvent, type ListFilters, pick } from '@deals/core';
-import { ArrowRight, Sparkles } from 'lucide-react';
+import { ArrowRight, BookOpen, Rss, Sparkles } from 'lucide-react';
 import { useFormatter, useLocale, useTranslations } from 'next-intl';
 import { EventDates } from '@/components/events/event-parts';
+import { TipForm } from '@/components/site/tip-form';
 import { Link } from '@/i18n/navigation';
 import { dayLabel, eventPhase, isPastEventDay, relativeDay, toLocale } from '@/lib/deal-view';
 import { cn } from '@/lib/utils';
@@ -16,12 +17,14 @@ export function Hero({
   event,
   filters,
   activeCount,
+  liveCount,
   now,
   winter,
 }: {
   event: (DealEvent & { id: number }) | null;
   filters: ListFilters;
   activeCount: number;
+  liveCount: number;
   now: Date;
   /** Winter sky and snow live on the page (locale layout); the hero stays transparent over them. */
   winter: boolean;
@@ -33,7 +36,7 @@ export function Hero({
   const locale = toLocale(useLocale());
   const phase = event?.kind === 'seasonal' ? eventPhase(event, now) : null;
   const title = event ? pick(event.name, locale) : t('genericTitle');
-  const subtitle = event ? pick(event.tagline, locale) : t('genericText');
+  const nav = useTranslations('nav');
   const hasUpcomingKeyDate = event?.keyDates.some((key) => !isPastEventDay(key.date, now)) ?? false;
   const fallbackEnd =
     !hasUpcomingKeyDate && phase !== 'ended' && event?.endsOn && !isPastEventDay(event.endsOn, now)
@@ -66,7 +69,7 @@ export function Hero({
       <div
         className={cn(
           'relative z-10 mx-auto flex max-w-4xl flex-col items-center px-4 text-center sm:px-6',
-          winter ? 'pt-9 pb-10 sm:pt-12 sm:pb-12' : 'pt-8 pb-9 sm:pt-11 sm:pb-11',
+          winter ? 'pt-7 pb-6 sm:pt-9 sm:pb-7' : 'pt-6 pb-6 sm:pt-9 sm:pb-7',
         )}
       >
         {event && (phase || hasUpcomingKeyDate || fallbackEnd) && (
@@ -79,7 +82,7 @@ export function Hero({
                 : 'border-border/80 bg-card/85 shadow-2xs hover:border-foreground/25 hover:shadow-xs focus-visible:ring-ring/50',
             )}
           >
-            <span className="sr-only">{t('viewEvent', { event: title })}</span>
+            <span className="font-semibold">{title}</span>
             {winter && (
               <Sparkles
                 className="size-3.5 shrink-0 text-live-foreground dark:text-brand"
@@ -133,23 +136,7 @@ export function Hero({
               : 'text-foreground',
           )}
         >
-          {event?.kind === 'seasonal' ? (
-            <>
-              <span>{title}</span>{' '}
-              <span
-                className={cn(
-                  'inline-block bg-gradient-to-r bg-clip-text text-transparent',
-                  winter
-                    ? 'from-primary via-[#1f6a4d] to-[#3c7f34] dark:from-brand dark:via-[#ecff9c] dark:to-[#ffd98a]'
-                    : 'from-primary via-live-foreground to-chart-1 dark:from-brand dark:via-live-foreground dark:to-brand',
-                )}
-              >
-                {t('seasonSuffix')}
-              </span>
-            </>
-          ) : (
-            title
-          )}
+          {t('genericTitle')}
         </h1>
         <p
           className={cn(
@@ -157,13 +144,36 @@ export function Hero({
             winter ? 'text-foreground/70 dark:text-white/75' : 'text-muted-foreground',
           )}
         >
-          <strong className="font-semibold text-foreground tabular-nums dark:text-white">
+          <span className="block text-base font-medium text-foreground sm:text-lg dark:text-white">
+            {t('genericText')}
+          </span>
+          <span className="mt-1.5 inline-flex flex-wrap justify-center gap-x-2 tabular-nums">
             {t('subtitleCount', { count: activeCount })}
-          </strong>
-          {subtitle ? ` · ${subtitle}` : ''}
+            <span aria-hidden="true">·</span>
+            <Link
+              href="/?status=live#catalog"
+              className="font-medium underline decoration-current/40 underline-offset-4 hover:decoration-current"
+            >
+              {t('liveCount', { count: liveCount })}
+            </Link>
+          </span>
         </p>
-        <div className="mt-6 flex w-full justify-center sm:mt-7">
+        <div className="mt-4 flex w-full justify-center sm:mt-5">
           <HeroSearch filters={filters} winter={winter} />
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 text-sm font-medium text-foreground/85 sm:gap-x-6 dark:text-white/90 max-[380px]:[&_svg]:hidden">
+          <Link href="/about" className="inline-flex min-h-10 items-center gap-1.5 hover:underline">
+            <BookOpen className="size-4" aria-hidden="true" />
+            {nav('about')}
+          </Link>
+          <Link
+            href="/about#rss"
+            className="inline-flex min-h-10 items-center gap-1.5 hover:underline"
+          >
+            <Rss className="size-4" aria-hidden="true" />
+            {nav('rss')}
+          </Link>
+          <TipForm />
         </div>
       </div>
       {winter && <HolidayTrees />}
