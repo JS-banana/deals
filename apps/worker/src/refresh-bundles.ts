@@ -6,6 +6,7 @@ import {
   deals,
   type Evidence,
   eq,
+  events as eventTable,
   fileProposal,
   inArray,
   listDeals,
@@ -17,11 +18,13 @@ import {
   toDeal,
 } from '@deals/db';
 import { auditProposal, decideProposal, shouldExecute } from './audit.ts';
-import { seasonalOffer } from './extract.ts';
+import { offerKeyFor, seasonalOffer } from './extract.ts';
 import type { Page } from './fetcher.ts';
 import { isProgramPage, matchesProgram, trialFacts } from './programs.ts';
 import { type Job, saveSnapshot, today } from './runtime.ts';
+import { isSlashtypeCampaign, slashtypeRevision } from './slashtype.ts';
 import { tierQuote } from './storefront.ts';
+import { translatePayload } from './translate.ts';
 import { bump, errorMessage, sha256 } from './util.ts';
 import { matchesTier, missingMerchantEvidence, prepaidTerms, statesOfferEnded } from './verify.ts';
 
@@ -442,9 +445,11 @@ export const refreshBundles: Job = async (ctx) => {
         continue;
       }
       const url = p.payload?.deal.merchantUrl;
+      const maker = revise && ctx.config.agentAutonomousReview && url && isSlashtypeCampaign(url);
       if (
         !url ||
-        (!deadline &&
+        (!maker &&
+          !deadline &&
           !renew &&
           !official.test(url) &&
           !(revise && p.payload && (lizhi.test(url) || isProgramPage(url, p.payload.product.name))))
@@ -452,15 +457,30 @@ export const refreshBundles: Job = async (ctx) => {
         bump(ctx.stats, 'unsupported');
         continue;
       }
-      let page = await ctx.fetcher.page(url);
+      const revision = maker ? await slashtypeRevision(p, ctx.fetcher, new Date()) : undefined;
+      if (
+        maker &&
+        (!revision ||
+          revision.candidate.payload.deal.offerKey !==
+            offerKeyFor(
+              revision.candidate.payload.deal,
+              revision.candidate.auditInputs.merchantPlan,
+            ))
+      ) {
+        ctx.log(`#${p.id}: merchant campaign or SKU not confirmed`);
+        bump(ctx.stats, 'unmatched');
+        continue;
+      }
+      let page = revision?.page ?? (await ctx.fetcher.page(url));
       const candidate =
-        renew && old && season
+        revision?.candidate ??
+        (renew && old && season
           ? await seasonalOffer(ctx, old, season.slug, page)
           : deadline
             ? supplementDeadline(p, page, new Date())
             : revise && lizhi.test(url)
               ? supplementLizhi(p, page, new Date())
-              : prepare(p, page, new Date(), revise);
+              : prepare(p, page, new Date(), revise));
       if (!candidate) {
         ctx.log(
           `#${p.id}: not eligible for automatic supplementation (${page.error ?? 'check merchant, tier and dates'})`,
@@ -468,7 +488,7 @@ export const refreshBundles: Job = async (ctx) => {
         bump(ctx.stats, 'unmatched');
         continue;
       }
-      if (renew || (deadline && !isDeepStrictEqual(candidate.payload, p.payload)))
+      if (revision || renew || (deadline && !isDeepStrictEqual(candidate.payload, p.payload)))
         ctx.log(`#${p.id}: ${JSON.stringify(candidate.payload.deal)}`);
       const gaps = missingMerchantEvidence(
         candidate.payload.deal,
@@ -509,6 +529,10 @@ export const refreshBundles: Job = async (ctx) => {
         );
         const text = `${page.text}\n\nMerchant help: ${helpUrl}\n${help.text}`;
         page = { ...page, text, hash: sha256(text) };
+      }
+      if (revision && !ctx.dryRun && !ctx.config.auto.shadowOnly) {
+        const { product, deal } = candidate.payload;
+        Object.assign(candidate.payload, await translatePayload(ctx, product, deal));
       }
       const revised = !isDeepStrictEqual(candidate.payload, p.payload);
       if (!renew && revised)
@@ -564,6 +588,27 @@ export const refreshBundles: Job = async (ctx) => {
           )
             throw new Error('renewal changed or already covered');
         }
+        if (revision) {
+          const [event] = await tx
+            .select()
+            .from(eventTable)
+            .where(eq(eventTable.slug, candidate.payload.event))
+            .for('share');
+          if (!event || eventPhase(event, new Date()) !== 'live')
+            throw new Error('inactive campaign');
+          const [existing] = await tx
+            .select({ id: deals.id })
+            .from(deals)
+            .innerJoin(products, eq(products.id, deals.productId))
+            .where(
+              and(
+                eq(deals.eventId, event.id),
+                or(eq(products.slug, candidate.payload.product.slug), eq(deals.merchantUrl, url)),
+              ),
+            )
+            .limit(1);
+          if (existing) throw new Error('campaign already covered');
+        }
         const snapshotId = await saveSnapshot({ ...ctx, db: tx }, page.url, page);
         if (!snapshotId) throw new Error('missing refreshed snapshot');
         if (revised) {
@@ -572,7 +617,7 @@ export const refreshBundles: Job = async (ctx) => {
             ...candidate,
             kind,
             ...(deadline ? { dealId: p.dealId } : {}),
-            sourceRef: page.url,
+            sourceRef: revision ? p.sourceRef : page.url,
             snapshotId,
             dedupeKey: renew
               ? `create:${candidate.payload.event}:${candidate.payload.product.slug}:${candidate.payload.deal.offerKey}`

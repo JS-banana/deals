@@ -2434,6 +2434,223 @@ describe.skipIf(!databaseUrl)('source pipeline with PostgreSQL', () => {
     ).rejects.toBe(rollback);
   });
 
+  it('rechecks maker pricing and requires a clean independent audit before replacing a pending submission', async () => {
+    const rollback = new Error('rollback maker revision');
+    await expect(
+      db.transaction(async (tx) => {
+        const url = 'https://slashtype.co/deal/winter';
+        const sourceRef = 'https://github.com/JS-banana/deals/issues/123';
+        const label = 'Personal Lifetime';
+        const headline = 'Winter deal: Slashtype for life, $24 once';
+        const summary =
+          '40% off with the code SNOW, through January 31, 2099. Mac or Windows PC. Pay once ($24 instead of $40) and use as many snippets as you like on up to 5 computers. No subscription.';
+        const cta = 'Get Personal Lifetime for $24 (code applied)';
+        const terms =
+          'You can start with a free library. Upgrade with code SNOW whenever you want unlimited snippets or sync across up to 5 computers.';
+        const data = {
+          deal: {
+            venue: 'winter',
+            code: 'SNOW',
+            couponId: 'slashtype-partner-lifetime-2099',
+            amountOffCents: 1600,
+            currency: 'usd',
+            endsAt: '2099-02-01T07:59:59Z',
+            endsLabel: 'January 31, 2099',
+            headline,
+            summary,
+          },
+          lifetime: { amount: 4000, currency: 'usd' },
+          isActive: true,
+          starterPrice: { amount: 9900, interval: 'year' },
+        };
+        const element = (children: unknown) => ['$', 'div', null, { children }];
+        const props = element([element([null, ['$', '$L1', null, data]])]);
+        const script = `<script>self.__next_f.push(${JSON.stringify([1, `18:${JSON.stringify(props)}\n`])})</script>`;
+        const html = `<link rel="canonical" href="${url}"><h1>${headline}</h1><p>${summary}</p>
+      <div><span>$24 $40 once, for life (up to 5 Macs or PCs) Code SNOW</span><div><button>${cta}</button></div><p>Team $99 per year</p></div><p>${terms}</p>${script}`;
+        const [original] = await tx
+          .insert(pageSnapshots)
+          .values({ url, text: cta, httpStatus: 200 })
+          .returning();
+        if (!original) throw new Error('fixture');
+        const deal = dealSchema.parse({
+          offerType: 'lifetime',
+          plan: { zh: 'Personal Lifetime 买断 · 最多 5 台电脑', en: '' },
+          terms: { zh: '原稿', en: '' },
+          code: 'SNOW',
+          oneTime: true,
+          billing: 'one_time',
+          merchantUrl: url,
+          sourceUrl: sourceRef,
+          verified: false,
+          checkedOn: calendarDay(new Date()),
+          endsOn: '2099-01-31',
+          existingUsers: true,
+          discountPercent: 40,
+          priceAmount: null,
+          originalAmount: null,
+          discountAmount: null,
+          currency: null,
+          noCode: false,
+          startsOn: null,
+          startsAt: null,
+          endsAt: null,
+          dateZone: null,
+          observedLiveOn: null,
+          renewal: null,
+          eligibility: null,
+          cardNote: null,
+        });
+        deal.offerKey = offerKeyFor(deal, label);
+        const payload = {
+          event: prefix,
+          deal,
+          product: {
+            name: 'Slashtype',
+            slug: 'slashtype',
+            website: 'https://slashtype.co',
+            category: 'productivity' as const,
+            logoPath: null,
+            summary: { zh: '工具', en: '' },
+          },
+        };
+        const id = await fileProposal(tx, {
+          kind: 'create',
+          payload,
+          sourceRef,
+          snapshotId: original.id,
+          confidence: 0.76,
+          reason: 'test',
+          dedupeKey: `${prefix}-maker`,
+          auditInputs: {
+            notes: ['商家域名尚未经独立确认'],
+            merchantPlan: label,
+            merchantUrl: url,
+            upstreamText: 'submission',
+            dropped: 0,
+          },
+          shadowDecision: {
+            action: 'manual_review',
+            score: 99,
+            summary: 'needs evidence',
+            issues: [],
+          },
+          evidence: [{ url, field: 'plan', quote: cta }],
+        });
+        if (!id) throw new Error('fixture');
+        let body = html;
+        let calls = 0;
+        let identity = 'unknown';
+        const c: Ctx = {
+          ...ctx,
+          db: Object.assign(tx, { $client: db.$client }),
+          stats: {},
+          job: 'revise-pending',
+          ids: [id],
+          config: loadConfig({
+            AUTO_APPROVE_CREATE: 'true',
+            AUTO_REJECT_ENABLED: 'true',
+            AGENT_AUTONOMOUS_REVIEW: 'true',
+          }),
+          fetcher: {
+            ...ctx.fetcher,
+            raw: async (target, options) => {
+              expect(options.onlyOrigin).toBe('https://slashtype.co');
+              return {
+                url: target,
+                body: Buffer.from(body),
+                status: 200,
+                contentType: 'text/html',
+                truncated: false,
+              };
+            },
+          },
+          reviewLlm: {
+            json: async (req) => {
+              calls++;
+              expect(req.system).toContain('"checks"');
+              return req.parse({
+                verdict: 'approve',
+                score: 99,
+                dims: { accuracy: 99, billingAndTerms: 99, relevance: 99, copyQuality: 99 },
+                issues: [],
+                summary: 'checked',
+                checks: { identity, terms: 'match', sku: 'match' },
+              });
+            },
+          },
+        };
+        await refreshBundles({ ...c, config: { ...c.config, agentAutonomousReview: false } });
+        expect(c.stats.unsupported).toBe(1);
+        for (const invalid of [
+          html.replace('isActive\\":true', 'isActive\\":false'),
+          html.replace('1600', '2000'),
+          html.replace('usd', 'cad'),
+          html.replace('Code SNOW', 'Code OTHER'),
+          html.replace('$24 $40', '$24 $99'),
+          html.replace('<button>', '<button disabled>'),
+          html.replace('2099-02-01', '2098-02-01'),
+          html.replace(url, 'https://example.org/'),
+          html.replace('Mac or Windows PC', 'another product'),
+          html + script,
+        ]) {
+          expect(invalid).not.toBe(html);
+          body = invalid;
+          await refreshBundles({ ...c, dryRun: true });
+        }
+        expect(c.stats.unmatched).toBe(10);
+        expect(calls).toBe(0);
+        body = html;
+        await refreshBundles(c);
+        expect(c.stats['shadow:manual_review']).toBe(1);
+        identity = 'match';
+        await refreshBundles({ ...c, dryRun: true });
+        expect(c.stats['shadow:auto_approve']).toBe(1);
+        expect(await listDeals(c.db, { productSlug: 'slashtype' })).toHaveLength(0);
+        await refreshBundles(c);
+        await refreshBundles(c);
+        expect(calls).toBe(3);
+        expect(c.stats.autoApproved).toBe(1);
+        const results = await listDeals(c.db, { productSlug: 'slashtype' });
+        expect(results).toHaveLength(1);
+        expect(results[0]).toMatchObject({
+          priceAmount: 24,
+          originalAmount: 40,
+          code: 'SNOW',
+          verified: true,
+          existingUsers: false,
+          sourceUrl: sourceRef,
+          endsAt: '2099-02-01T07:59:59.000Z',
+        });
+        const [old] = await tx.select().from(proposals).where(eq(proposals.id, id));
+        const [revision] = await tx
+          .select()
+          .from(proposals)
+          .where(eq(proposals.dedupeKey, `revision:${id}`));
+        expect(old).toMatchObject({
+          status: 'rejected',
+          reviewedBy: 'ai',
+          payload,
+          snapshotId: original.id,
+          shadowDecision: { previousDecision: { action: 'manual_review' } },
+        });
+        expect(revision).toMatchObject({
+          status: 'approved',
+          reviewedBy: 'ai',
+          sourceRef,
+          dealId: results[0]?.id,
+          auditInputs: { autonomous: true },
+          shadowDecision: { verified: true, checks: { identity: 'match' } },
+        });
+        expect(revision?.snapshotId).not.toBe(original.id);
+        expect(revision?.evidence.find((e) => e.field === 'endsAt')?.quote).toContain(
+          'Slashtype Flight:',
+        );
+        throw rollback;
+      }),
+    ).rejects.toThrow(rollback);
+  });
+
   it('verifies a deadline extension against a fresh price pair and never uses the create switch', async () => {
     const rollback = new Error('rollback deadline');
     await expect(
