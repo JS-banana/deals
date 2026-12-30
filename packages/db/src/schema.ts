@@ -152,6 +152,8 @@ export const priceObservations = pgTable(
 
 /** Inputs that cannot be recovered from the immutable payload, evidence and snapshot alone. */
 export interface AuditInputs {
+  /** Set by the worker, preserved on replay even if rollout has since been disabled. */
+  autonomous?: true;
   merchantUrl: string;
   upstreamText: string;
   dropped: number;
@@ -183,6 +185,7 @@ export interface AuditInputs {
 }
 
 export interface ShadowDecision {
+  checks?: Record<'sku' | 'terms' | 'identity', 'match' | 'unknown' | 'conflict'>;
   /** Preserve the original assessment when a maintenance decision closes a stale proposal. */
   previousDecision?: ShadowDecision | null;
   /** Exact supplemental review inputs; the original proposal and snapshot stay untouched. */
@@ -351,6 +354,16 @@ export const signalResults = pgTable(
         dealId?: number;
         decision?: string;
         recovered?: boolean;
+        recoveredFields?: string[];
+        agentHold?: {
+          reason: string;
+          payload: ProposalPayload;
+          evidence: Evidence[];
+          confidence: number;
+          auditInputs: AuditInputs;
+          verdict: 'approve' | 'review' | 'reject' | null;
+          decision: ShadowDecision;
+        };
       }>()
       .notNull()
       .default({}),

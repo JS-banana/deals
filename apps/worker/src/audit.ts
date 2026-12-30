@@ -9,8 +9,8 @@ import type {
 import { eq, pageSnapshots } from '@deals/db';
 import { z } from 'zod';
 import { endNotice } from './agent-evidence.ts';
-import { zodParse } from './llm.ts';
-import { AUDIT_SYSTEM, auditUser } from './prompts.ts';
+import { LlmQuotaError, zodParse } from './llm.ts';
+import { AGENT_AUDIT_CHECKS, AUDIT_SYSTEM, auditUser } from './prompts.ts';
 import { type Config, type Ctx, today } from './runtime.ts';
 import { errorMessage } from './util.ts';
 import {
@@ -30,7 +30,11 @@ const auditSchema = z.object({
   issues: z.array(z.string()),
   summary: z.string().trim().min(1),
 });
-export type AuditResult = z.infer<typeof auditSchema>;
+const check = z.enum(['match', 'unknown', 'conflict']);
+const agentAuditSchema = auditSchema.extend({
+  checks: z.object({ sku: check, terms: check, identity: check }).optional(),
+});
+export type AuditResult = z.infer<typeof agentAuditSchema>;
 export interface AuditCandidate {
   payload: ProposalPayload;
   changes: FieldChange[];
@@ -59,11 +63,11 @@ export async function auditProposal(
   candidate: AuditCandidate,
   pageText: string,
   relatedText?: string,
-) {
+): Promise<AuditResult | null> {
   const { payload, changes, evidence, auditInputs } = candidate;
   try {
     return await ctx.reviewLlm.json({
-      system: AUDIT_SYSTEM,
+      system: auditInputs.autonomous ? [AUDIT_SYSTEM, AGENT_AUDIT_CHECKS].join('\n') : AUDIT_SYSTEM,
       user: auditUser(
         payload,
         changes,
@@ -77,16 +81,28 @@ export async function auditProposal(
           : undefined,
       ),
       reasoningEffort: 'medium',
-      parse: zodParse(auditSchema),
+      parse: zodParse(auditInputs.autonomous ? agentAuditSchema : auditSchema),
     });
   } catch (error) {
     ctx.signal.throwIfAborted();
+    if (auditInputs.autonomous && error instanceof LlmQuotaError) throw error;
     ctx.log(`audit failed: ${errorMessage(error)}`);
     return null;
   }
 }
 
 export function decideProposal(
+  candidate: AuditCandidate,
+  pageText: string,
+  audit: AuditResult | null,
+  policy: Config['auto'],
+): ShadowDecision {
+  const decision = assessProposal(candidate, pageText, audit, policy);
+  if (candidate.auditInputs.autonomous && audit?.checks) decision.checks = audit.checks;
+  return decision;
+}
+
+function assessProposal(
   candidate: AuditCandidate,
   pageText: string,
   audit: AuditResult | null,
@@ -137,7 +153,14 @@ export function decideProposal(
   });
   if (!audit) return { action: 'manual_review', score: null, summary: '审校模型不可用', issues };
   const score = Math.min(audit.score, audit.dims.accuracy, audit.dims.billingAndTerms);
-  if (contracts.length || scopeConflict || candidate.auditInputs.related) {
+  const unresolved =
+    candidate.auditInputs.autonomous &&
+    (['sku', 'terms', 'identity'] as const).filter((key) => {
+      const value = audit.checks?.[key];
+      return value !== 'match' && !(audit.verdict === 'reject' && value === 'conflict');
+    });
+  if (unresolved?.length) issues.push(`独立审校尚未确认：${unresolved.join('、')}`);
+  if (contracts.length || scopeConflict || candidate.auditInputs.related || unresolved?.length) {
     if (contracts.length)
       issues.push(`条款变更需人工核对：${contracts.map((c) => c.field).join('、')}`);
     return { action: 'manual_review', score, issues, summary: audit.summary };

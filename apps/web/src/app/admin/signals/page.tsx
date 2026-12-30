@@ -22,6 +22,12 @@ const stageLabels = {
 };
 
 const reasonLabels: Record<string, string> = {
+  'agent-cross-origin': '跨域活动未采信，已暂缓',
+  'agent-related-hold': '双页适用范围未确认，已暂缓',
+  'agent-evidence-incomplete': '商家证据不足，已暂缓',
+  'agent-audit-unavailable': '独立审校服务不可用',
+  'agent-scope-unconfirmed': '方案、条款或身份未确认，已暂缓',
+  'agent-audit-hold': '未达到自动处理条件，已暂缓',
   'proposal-revision-needed': '已有提案，需核对新证据',
   'existing-offer-change': '已有报价变化，等待商家复查',
   'existing-offer': '已收录相同报价',
@@ -129,6 +135,9 @@ export default async function SignalsPage({
                     <p>页面核对 · {routeLabels[r.details.route] ?? r.details.route}</p>
                   )}
                   {!!r.details.gaps?.length && <p>主页面缺证 · {r.details.gaps.join('、')}</p>}
+                  {!!r.details.recoveredFields?.length && (
+                    <p>同一方案补证 · {r.details.recoveredFields.join('、')}</p>
+                  )}
                   {!!r.details.rejectedFields?.length && (
                     <p>引文未命中 · {r.details.rejectedFields.join('、')}</p>
                   )}

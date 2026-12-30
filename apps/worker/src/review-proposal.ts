@@ -40,6 +40,37 @@ export async function reviewProposal(
     `${proposal.payload.product.name}: ${decision.action} (${decision.score ?? '—'}) ${[decision.summary, ...decision.issues].join('；')}`,
   );
   bump(ctx.stats, `shadow:${decision.action}`);
+  // A hold is a signal receipt, never an approval or a rejection. syncSource commits
+  // it with the signal claim so a changed submission can try the same offer key later.
+  if (
+    intake &&
+    proposal.kind === 'create' &&
+    proposal.auditInputs.autonomous &&
+    decision.action === 'manual_review'
+  ) {
+    if (!ctx.dryRun && !proposal.snapshotId)
+      throw new Error('agent hold requires a stored snapshot');
+    const { details } = intake.trace;
+    const { payload, evidence, confidence, auditInputs } = proposal;
+    let reason = 'agent-audit-hold';
+    if (details.route === 'different-origin') reason = 'agent-cross-origin';
+    else if (details.route) reason = 'agent-related-hold';
+    else if (details.gaps?.length || auditInputs.notes.length || auditInputs.dropped)
+      reason = 'agent-evidence-incomplete';
+    else if (!audit) reason = 'agent-audit-unavailable';
+    else if (!audit.checks || Object.values(audit.checks).some((v) => v !== 'match'))
+      reason = 'agent-scope-unconfirmed';
+    details.agentHold = {
+      reason,
+      payload,
+      evidence,
+      confidence,
+      auditInputs,
+      verdict: audit?.verdict ?? null,
+      decision,
+    };
+    return false;
+  }
   if (ctx.dryRun) return true;
   if (!proposal.snapshotId) throw new Error('proposal requires a stored merchant snapshot');
   const execute = shouldExecute(proposal.kind, decision, ctx.config.auto);

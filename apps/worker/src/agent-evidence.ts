@@ -1,6 +1,31 @@
 import type { Deal } from '@deals/core';
 import type { Evidence } from '@deals/db';
-import { fold, hasLabel, missingMerchantEvidence, statesOfferEnded } from './verify.ts';
+import type { locateBlocks } from './evidence-blocks.ts';
+import type { Page } from './fetcher.ts';
+import {
+  fold,
+  hasLabel,
+  missingMerchantEvidence,
+  statesOfferEnded,
+  verifyEvidence,
+} from './verify.ts';
+
+/** Diagnostic only. A separate campaign never supplies the merchant's approval evidence. */
+export function relatedCoverage(
+  deal: Deal,
+  gaps: string[],
+  quotes: Pick<Evidence, 'field' | 'quote'>[],
+  related: Pick<Page, 'url' | 'text'>,
+) {
+  if (new URL(deal.merchantUrl).origin !== new URL(related.url).origin)
+    return { located: [], supported: [] };
+  const alt = verifyEvidence(quotes, [related]).kept;
+  const missing = missingMerchantEvidence(deal, [], alt, related);
+  return {
+    located: gaps.filter((f) => alt.some((e) => e.field === f)),
+    supported: gaps.filter((f) => !missing.includes(f)),
+  };
+}
 
 // For structured claims prefer a narrow, explicit statement to inferring a field from
 // a keyword anywhere on the card. Free-form terms still need the independent reviewer.
@@ -20,10 +45,22 @@ const amount =
   /^(?:now|only|pay|(?:sale|current|discounted|list) price|regular(?: price)?|original(?: price)?|was|normally|usually|msrp|rrp|save|worth|valued at|现价|原价|售价|到手价|活动价|立减|价值)\s*:?\s*(?:[a-z]{3}\s*)?(?:[a-z]{0,2}[$€£¥]\s*)?\d+(?:[.,]\d+)*(?:\s*[a-z]{3})?(?:\s*\/\s*(?:mo|yr|month|year))?$/i;
 const percent = /^(?:save |discount |优惠|折扣)?\d+\s*(?:%|percent)(?: off| discount|优惠|折扣)?$/i;
 
+// A unit rate is not a one-time payment or a prepaid total, even if the
+// digits match. Do not infer a billing period for an unspecified plan.
+function compatibleRate(d: Deal, text: string) {
+  const month = /\/\s*mo(?:nth)?\b|\b(?:monthly|per month)\b|每月|月均|月付|\/月/i.test(text);
+  const year = /\/\s*(?:yr|year)\b|\b(?:annually|yearly|per year)\b|每年|年付|\/年/i.test(text);
+  return (
+    (!month || (!d.oneTime && (d.billing === 'month' || d.billing === 'first_month'))) &&
+    (!year || (!d.oneTime && (d.billing === 'year' || d.billing === 'first_year')))
+  );
+}
+
 function supportsClaim(d: Deal, field: string, fact: string) {
   switch (field) {
     case 'priceAmount':
     case 'originalAmount':
+      return amount.test(fact) && compatibleRate(d, fact);
     case 'estimatedValue':
     case 'discountAmount':
       return amount.test(fact);
@@ -102,6 +139,53 @@ export function supportsCardClaim(deal: Deal, e: Evidence, page: { url: string; 
   );
 }
 
+/** Complete a missing citation without editing the proposed value. */
+export function recoverCardEvidence(
+  deal: Deal,
+  label: string,
+  page: Page,
+  missing: string[],
+): Evidence[] {
+  if (
+    !page.structure ||
+    !label ||
+    page.unsupportedStructure ||
+    page.error ||
+    page.status !== 200 ||
+    page.url !== deal.merchantUrl ||
+    endNotice(page.text, label)
+  )
+    return [];
+  const { blocks, units } = page.structure;
+  const targets = blocks.flatMap((b, i) => (b.label === label ? [i] : []));
+  const target = targets[0];
+  if (targets.length !== 1 || target === undefined || !blocks[target]?.flat) return [];
+  const card = units.filter((u) => u.block === target);
+  if (card.length > 48 || card.some((u) => !compatibleRate(deal, u.text))) return [];
+  const lines = page.text.split('\n');
+  const recovered: Evidence[] = [];
+  // Require one explicit amount or percentage. Never infer codes, dates or entitlement.
+  for (const field of missing) {
+    if (field !== 'priceAmount' && field !== 'discountPercent') continue;
+    const candidates = card.filter((u) =>
+      (field === 'priceAmount' ? /[$€£¥]|\b(?:USD|EUR|GBP|CNY|JPY)\b/i : /%|percent/i).test(u.text),
+    );
+    const unit = candidates[0];
+    if (
+      !unit ||
+      candidates.length !== 1 ||
+      unit.text.length > 200 ||
+      !['p', 'li', 'td', 'dd'].includes(unit.tag) ||
+      units.some((u) => u !== unit && u.text === unit.text) ||
+      lines.filter((line) => line === unit.text).length !== 1
+    )
+      continue;
+    const claim = { field, url: page.url, quote: unit.text };
+    if (supportsCardClaim(deal, claim, page)) recovered.push(claim);
+  }
+  return recovered;
+}
+
 export function supportsScopedClaim(
   deal: Deal,
   evidence: Evidence,
@@ -124,6 +208,80 @@ export function supportsScopedClaim(
     supportsClaim(deal, evidence.field, fact) &&
     !missingMerchantEvidence(deal, [], [evidence], page).includes(evidence.field)
   );
+}
+
+// Each commercially sensitive field needs its own scoped merchant evidence. Unknown/false
+// values are not promoted to positive assertions. Global terms do not establish SKU applicability.
+export const scopedFields = [
+  'priceAmount',
+  'originalAmount',
+  'discountAmount',
+  'discountPercent',
+  'estimatedValue',
+  'code',
+  'startsOn',
+  'endsOn',
+  'startsAt',
+  'endsAt',
+  'dateZone',
+  'benefitSummary',
+  'howToClaim',
+  'renewal',
+  'eligibility',
+  'billing',
+  'oneTime',
+  'existingUsers',
+  'noCode',
+  'terms',
+] as const;
+
+export function missingScopedClaims(
+  d: Deal,
+  kept: Evidence[],
+  scope: string,
+  productName: string,
+  merchant: Pick<Page, 'url' | 'text' | 'structure'>,
+  blocks?: ReturnType<typeof locateBlocks>,
+) {
+  const missing: string[] = [];
+  // A quoted price may omit an adjacent billing qualifier in the same card.
+  const structure = merchant.structure;
+  const conflictingRate = structure?.units.some(
+    (u) =>
+      u.block !== null && structure.blocks[u.block]?.label === scope && !compatibleRate(d, u.text),
+  );
+  const clauses = new Set(
+    merchant.text.split(/[\r\n\t|｜;；•‧·]/u).map((s) => fold(s).toLowerCase()),
+  );
+  for (const field of scopedFields) {
+    const value = d[field];
+    if (value == null || value === false || (field === 'billing' && value === 'other')) continue;
+    if (conflictingRate && (field === 'priceAmount' || field === 'originalAmount')) {
+      missing.push(field);
+      continue;
+    }
+    if (
+      !kept.some((e, i) => {
+        if (e.field !== field) return false;
+        const hit = blocks?.fields[i];
+        if (hit?.location === 'other_block' || hit?.location === 'ambiguous_sku') return false;
+        if (supportsScopedClaim(d, e, scope, productName, clauses, merchant)) return true;
+        // A literal field sentence inside the unique, labelled SKU card inherits its title.
+        // It still has to pass the regular currency/role/eligibility checks, never a bare amount.
+        return (
+          hit?.location === 'sku_block' &&
+          hit.matchedBlocks === 1 &&
+          !hit.alsoUnscoped &&
+          hit.element !== 's' &&
+          hit.element !== 'del' &&
+          supportsCardClaim(d, e, merchant)
+        );
+      })
+    ) {
+      missing.push(field);
+    }
+  }
+  return missing;
 }
 
 export function endNotice(text: string, scope: string | null) {

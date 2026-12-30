@@ -85,6 +85,14 @@ it('does not manufacture prices or SKU names across markup boundaries', () => {
   expect(prose.fields[0]?.location).toBe('sku_block');
 });
 
+it('records whether the whole card is available for unique citation recovery', () => {
+  const body = '<p>now USD 19</p>';
+  const flat = literal(card('New York Annual', body));
+  const partial = literal(card('New York Annual', `${body}<div>now USD 29</div>`));
+  expect(flat.structureVersion).toBe(2);
+  expect(partial.structureHash).not.toBe(flat.structureHash);
+});
+
 it('distinguishes identical flattened words when a price moves outside the SKU card', () => {
   const scoped = card(proposal.merchantPlan, price);
   const unscoped = card(proposal.merchantPlan, '') + price;
